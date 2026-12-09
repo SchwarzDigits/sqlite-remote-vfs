@@ -14,19 +14,24 @@ Apart from this directory, the crate is the one published on crates.io, whose `.
 
 ## Source
 
-- SQLite3 Multiple Ciphers 2.4.0, based on SQLite 3.53.4. For comparison, `sqlite-wasm-rs` 0.5.5 bundles 2.3.3.
-- `sqlite3mc-2.4.0-sqlite-3.53.4-amalgamation.zip` from
-  <https://github.com/utelle/SQLite3MultipleCiphers/releases/tag/v2.4.0>
-- SHA-256 of the zip: `fab0fa8838b670b2b8c392d7294a0ef3c02ce2794d5c06de3eb9a649cfb4b8c2`. It matches
-  `sqlite3mc-2.4.0-SHA256SUMS`, whose Sigstore signature checks out against the certificate issued to
-  `https://github.com/utelle/SQLite3MultipleCiphers/.github/workflows/build-reusable.yml@refs/heads/main`.
+- SQLite3 Multiple Ciphers 2.5.1, based on SQLite 3.53.4. `sqlite-wasm-rs` 0.6.1, which the browser tests use,
+  bundles the same release: its `sqlite3mc_amalgamation.c` and `.h` are byte for byte the ones below.
+- `sqlite3mc-2.5.1-sqlite-3.53.4-amalgamation.zip` from
+  <https://github.com/utelle/SQLite3MultipleCiphers/releases/tag/v2.5.1>
+- SHA-256 of the zip: `4125f8ff275ea953dabb3289331b20a0e76d4fc060f57148f4a5df3bf3b0d5e0`. It matches
+  `sqlite3mc-2.5.1-SHA256SUMS` (SHA-256 `307d1b86ac51637cf769a858530c75bcf35a238f9eb1e02c580a12e93893acd1`), whose
+  signature in `sqlite3mc-2.5.1-SHA256SUMS.sig` verifies with `openssl dgst -sha256 -verify` against the public key of
+  the certificate in `sqlite3mc-2.5.1-SHA256SUMS.pem`. That certificate is issued by `sigstore-intermediate` to
+  `https://github.com/utelle/SQLite3MultipleCiphers/.github/workflows/build-reusable.yml@refs/heads/main`, serial
+  `44DFC0C5A4707D0335EF13E047598F1C1D72F851`, valid 2026-08-27 16:50:03 to 17:00:03 UTC. Its chain to Sigstore's root
+  and its entry in the transparency log were not checked; `cosign verify-blob` (below) checks both.
 - Taken unchanged from the zip, with their SHA-256:
-  - `sqlite3mc_amalgamation.c`: `da697f352eba8dc225279195e2cd32c2435280857227a17de665778e640ebc49`
-  - `sqlite3mc_amalgamation.h`: `eae796d67d1a8236ed47b3fff858beb2d2a34f3b7ca0d8b6ea97e21729967374`
+  - `sqlite3mc_amalgamation.c`: `59e30889a7b0106152e6d4fc3c18ac1592f252cb4defbb0a7e618fdecf1a221c`
+  - `sqlite3mc_amalgamation.h`: `034c22a23268735059850aa22ea79333865c093c90c32287cc03cc606dcbc177`
   - `sqlite3.h`: `919e7f2e8ed1d8f56ac17b412b8971c76aa5d1a879752cc6058f75e7d5910e1d`
   - `sqlite3ext.h`: `ac9645e5c9ff0cf176efdd6e75cb5e98f46295d38e02db5c4d208826a39ab4be`
-- `LICENSE` is the MIT license of SQLite3 Multiple Ciphers, from the `v2.4.0` tag of its repository; the zip doesn't
-  include it.
+- `LICENSE` is the MIT license of SQLite3 Multiple Ciphers, from the `v2.5.1` tag of its repository, unchanged since
+  2.4.0; the zip doesn't include it.
 - `bindgen_bundled_version.rs` and `bindgen_bundled_version_ext.rs` are copies of the bindings that libsqlite3-sys
   0.36.0 ships in its `sqlite3/` directory, generated for SQLite 3.51.1. SQLite's C API only grows, so they cover a subset of 3.53.4. For the same reason,
   `ffi::SQLITE_VERSION` and `ffi::SQLITE_VERSION_NUMBER` say 3.51.1, while `sqlite3_libversion()` returns the version

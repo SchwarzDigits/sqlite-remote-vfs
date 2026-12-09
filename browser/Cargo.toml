@@ -20,7 +20,7 @@ base64 = "0.22"
 ed25519-dalek = { version = "3", default-features = false }
 # SQLite for `wasm32-unknown-unknown`, built with SQLite3 Multiple Ciphers. Pinned, because an application that uses
 # this VFS links its own SQLite, and that should be the build the VFS was tested with.
-sqlite-wasm-rs = { version = "0.5.5", features = ["sqlite3mc"] }
+sqlite-wasm-rs = { version = "=0.6.1", features = ["sqlite3mc", "wasm-bindgen"] }
 # On this target rusqlite binds to sqlite-wasm-rs instead of libsqlite3-sys. This is why its version differs from
 # the native tests.
 rusqlite = { version = "0.41", default-features = false, features = ["backup", "ffi-sqlite-wasm-rs"] }

@@ -94,7 +94,8 @@ Random bytes come from the browser's Web Crypto API, without a fallback.
 
 ## Dependencies
 
-- `sqlite-wasm-rs` 0.5.5 with the `sqlite3mc` feature is pinned. An application that uses this VFS links its own
-  SQLite, and that should be the build the VFS was tested with.
+- `sqlite-wasm-rs` 0.6.1 with the `sqlite3mc` feature is pinned. It bundles SQLite3 Multiple Ciphers 2.5.1 on SQLite
+  3.53.4, the release the native tests build from `vendor/libsqlite3-sys`. An application that uses this VFS links its
+  own SQLite, and that should be the build the VFS was tested with.
 - This is a separate workspace. The native workspace patches `libsqlite3-sys` to a vendored copy, which this target
   does not use. Here `rusqlite` binds to `sqlite-wasm-rs`, with a different `rusqlite` version than the native tests.
