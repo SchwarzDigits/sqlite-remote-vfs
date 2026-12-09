@@ -392,6 +392,19 @@ pub struct Slot {
     pub replaced_label: Option<String>,
 }
 
+/// The storage of this VFS's key, as [`RemoteVfs::usage`] returns it. Both figures are logical bytes, as the client
+/// wrote them: a database counts its page count times its page size, the unit in which a registration's bound is set.
+/// What the server stores for the databases is more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Usage {
+    /// The bound of the key's registration: the most bytes its databases may hold. `None` if the key has no bound, or
+    /// the server does not require registered keys.
+    pub bound_bytes: Option<u64>,
+    /// The bytes the key's databases hold now, over all of them, also those that another instance wrote. A commit
+    /// beyond the bound fails with `SQLITE_FULL` and [`Failure::Full`].
+    pub used_bytes: u64,
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message)
@@ -565,6 +578,19 @@ impl RemoteVfs {
     /// Fails if the server cannot be reached or rejects the request, e.g. a server without access tokens.
     pub fn claim_slot(&self) -> Result<Slot, Error> {
         crate::vfs::with_client(&self.inner, "claiming the slot", Client::claim_slot).map(slot_of)
+    }
+
+    /// Returns the bound of this VFS's key and the bytes its databases hold, as the server counts them now. It writes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server cannot be reached or rejects the request.
+    pub fn usage(&self) -> Result<Usage, Error> {
+        crate::vfs::with_client(&self.inner, "reading the usage", Client::usage).map(|usage| Usage {
+            bound_bytes: (usage.bound_bytes > 0).then_some(usage.bound_bytes),
+            used_bytes: usage.used_bytes,
+        })
     }
 
     /// Sets the label of the owner's slot, e.g. the ID of the device that holds it, at most 256 bytes. Only the key

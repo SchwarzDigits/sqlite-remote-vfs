@@ -365,6 +365,14 @@ impl Client {
         }
     }
 
+    /// Returns the bound of this client's key and the bytes its databases hold.
+    pub fn usage(&mut self) -> Result<pb::Usage, ClientError> {
+        match self.call(client_frame::Body::GetUsage(pb::GetUsage {}))? {
+            server_frame::Body::Usage(usage) => Ok(usage),
+            other => Err(ClientError::Protocol(format!("expected Usage, got {other:?}"))),
+        }
+    }
+
     /// Sets the label of the owner's slot, which this client's key must hold.
     pub fn set_slot_label(&mut self, label: &str) -> Result<pb::Slot, ClientError> {
         match self.call(client_frame::Body::SetSlotLabel(pb::SetSlotLabel {

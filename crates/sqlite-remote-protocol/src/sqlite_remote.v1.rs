@@ -8,7 +8,7 @@ pub struct ClientFrame {
     /// 14 is reserved for recovery after a server restore.
     #[prost(
         oneof = "client_frame::Body",
-        tags = "10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22"
+        tags = "10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23"
     )]
     pub body: ::core::option::Option<client_frame::Body>,
 }
@@ -41,6 +41,8 @@ pub mod client_frame {
         DeleteSlot(super::DeleteSlot),
         #[prost(message, tag = "22")]
         SetSlotLabel(super::SetSlotLabel),
+        #[prost(message, tag = "23")]
+        GetUsage(super::GetUsage),
     }
 }
 /// A frame from the server to the client.
@@ -51,7 +53,7 @@ pub struct ServerFrame {
     pub request_id: u64,
     #[prost(
         oneof = "server_frame::Body",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21"
     )]
     pub body: ::core::option::Option<server_frame::Body>,
 }
@@ -81,6 +83,8 @@ pub mod server_frame {
         Changes(super::Changes),
         #[prost(message, tag = "20")]
         Slot(super::Slot),
+        #[prost(message, tag = "21")]
+        Usage(super::Usage),
     }
 }
 /// First frame on a connection. The server answers with a `Challenge`, or with an `Error` if the frame is invalid or
@@ -408,6 +412,24 @@ pub struct Slot {
     /// key.
     #[prost(string, tag = "3")]
     pub replaced_label: ::prost::alloc::string::String,
+}
+/// Asks how many bytes the databases of this connection's key hold, and the bound of its registration. Answered with
+/// `Usage`. It writes nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetUsage {}
+/// The storage of this connection's key, in answer to `GetUsage`. Both figures are logical bytes, as the client wrote
+/// them: a database counts its page count times its page size, the unit in which a registration's bound is set. They
+/// are not what the server stores for the databases, which is more.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Usage {
+    /// The bound of the key's registration: the most bytes its databases may hold. 0 if the key has no bound, or the
+    /// server does not require registered keys.
+    #[prost(uint64, tag = "1")]
+    pub bound_bytes: u64,
+    /// The bytes the key's databases hold now, over all of them. A commit beyond the bound fails with
+    /// ERROR_CODE_QUOTA_EXCEEDED.
+    #[prost(uint64, tag = "2")]
+    pub used_bytes: u64,
 }
 /// Keeps the connection open and renews the leases of all databases open on it. The server renews a lease only if
 /// at least half of lease_ttl_ms has passed since its last renewal. Answered with `Pong`.

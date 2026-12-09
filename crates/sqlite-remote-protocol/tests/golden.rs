@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use prost::Message;
 use sqlite_remote_protocol::v1::{
     Block, Challenge, Changed, Changes, ClaimSlot, ClientFrame, CloseDb, Commit, CommitAck, Delete, DeleteSlot, Error,
-    ErrorCode, Fetch, Hello, HelloOk, LeaseRevoked, Ok, Open, Opened, Pages, Ping, Pong, Proof, Range, Resume,
-    ServerFrame, SetSlotLabel, SigAlg, Slot, client_frame, server_frame,
+    ErrorCode, Fetch, GetUsage, Hello, HelloOk, LeaseRevoked, Ok, Open, Opened, Pages, Ping, Pong, Proof, Range,
+    Resume, ServerFrame, SetSlotLabel, SigAlg, Slot, Usage, client_frame, server_frame,
 };
 
 const DB_ID: &str = "keystore";
@@ -405,6 +405,17 @@ fn samples() -> Vec<(&'static str, Frame)> {
                     detail: "the bound of the key is reached".into(),
                     current_version: 0,
                     lease_holder_since_ms: 0,
+                }),
+            ),
+        ),
+        ("client_get_usage", client(8, C::GetUsage(GetUsage {}))),
+        (
+            "server_usage",
+            server(
+                8,
+                S::Usage(Usage {
+                    bound_bytes: 67_108_864,
+                    used_bytes: 1_048_576,
                 }),
             ),
         ),

@@ -36,6 +36,9 @@ Status: works and is tested, not yet in production use. Versions are 0.x: the pr
   unregistered key as it refuses a rejected access token: the registration fails with `Error::is_access_denied()`,
   and an open with `SQLITE_AUTH`. A registration may bound the bytes the key's databases hold; a commit beyond the
   bound fails with `SQLITE_FULL`, and `failure()` returns `Full`.
+- **Usage.** `RemoteVfs::usage()` asks the server for the bound of this VFS's key, `None` without one, and the bytes
+  its databases hold now, also those another instance wrote. Both are logical bytes, as the client wrote them: a
+  database counts its page count times its page size, the unit of the bound. The server stores more for them.
 - **Access tokens (optional).** For a server that admits only clients with a token from a token service, set
   `Server::token` to a `TokenSource`. The VFS asks it for a token before every login and sends it in the `Hello`;
   the token is opaque to the VFS. If the server rejects the token, the VFS asks once more. It reconnects with a new

@@ -28,6 +28,7 @@ message ClientFrame {
     ClaimSlot claim_slot = 20;
     DeleteSlot delete_slot = 21;
     SetSlotLabel set_slot_label = 22;
+    GetUsage get_usage = 23;
   }
 }
 
@@ -48,6 +49,7 @@ message ServerFrame {
     Challenge challenge = 18;
     Changes changes = 19;
     Slot slot = 20;
+    Usage usage = 21;
   }
 }
 
@@ -329,6 +331,22 @@ message Slot {
   // Label of the slot before this claim, if another key held it. Empty if the slot was free or already held by this
   // key.
   string replaced_label = 3;
+}
+
+// Asks how many bytes the databases of this connection's key hold, and the bound of its registration. Answered with
+// `Usage`. It writes nothing.
+message GetUsage {}
+
+// The storage of this connection's key, in answer to `GetUsage`. Both figures are logical bytes, as the client wrote
+// them: a database counts its page count times its page size, the unit in which a registration's bound is set. They
+// are not what the server stores for the databases, which is more.
+message Usage {
+  // The bound of the key's registration: the most bytes its databases may hold. 0 if the key has no bound, or the
+  // server does not require registered keys.
+  uint64 bound_bytes = 1;
+  // The bytes the key's databases hold now, over all of them. A commit beyond the bound fails with
+  // ERROR_CODE_QUOTA_EXCEEDED.
+  uint64 used_bytes = 2;
 }
 
 // Keeps the connection open and renews the leases of all databases open on it. The server renews a lease only if
