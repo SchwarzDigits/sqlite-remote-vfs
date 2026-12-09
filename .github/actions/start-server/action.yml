@@ -27,11 +27,10 @@ inputs:
   token-leeway:
     description: Allowance for clock differences when checking access tokens, e.g. 1s.
     default: ""
-  server-deploy-key:
+  server-read-token:
     description: >-
-      Private half of a read-only deploy key of SchwarzDigits/sqlite-remote-server, which is private. The workflow
-      passes its secret; a composite action reads none itself. Empty, as in a pull request from a fork, installs as
-      before, without a key.
+      A token that may read SchwarzDigits/sqlite-remote-server, which is private. The workflow passes its secret; a
+      composite action reads none itself. Empty, as in a pull request from a fork, installs as before, without a token.
     default: ""
   require-registered-key:
     description: true to admit only keys registered through the administration listener.
@@ -63,25 +62,25 @@ runs:
         TOKEN_LEEWAY: ${{ inputs.token-leeway }}
         REQUIRE_REGISTERED_KEY: ${{ inputs.require-registered-key }}
         ADMIN_PORT: ${{ inputs.admin-port }}
-        SERVER_DEPLOY_KEY: ${{ inputs.server-deploy-key }}
+        SERVER_READ_TOKEN: ${{ inputs.server-read-token }}
       run: |
-        # With the deploy key, git fetches the server over SSH with that key alone, against GitHub's pinned host keys.
-        # The key lives in a file of this step only, removed on every way out of it; the rewrite of the URL and
-        # GOPRIVATE are this step's environment, so no git configuration stays behind.
+        # With the token, git sends it as a basic Authorization header for the server's URL alone, the form
+        # actions/checkout uses. The header is this subshell's environment (GIT_CONFIG_*): it is in no argument, no file
+        # and, masked, in no log line, and it ends with the subshell, whatever go install does.
         (
-          if [ -n "$SERVER_DEPLOY_KEY" ]; then
-            keys="$(mktemp -d "$RUNNER_TEMP/server-deploy-key.XXXXXX")"
-            trap 'rm -rf "$keys"' EXIT
-            (umask 077 && printf '%s\n' "$SERVER_DEPLOY_KEY" > "$keys/key")
-            export GIT_SSH_COMMAND="ssh -i '$keys/key' -o IdentitiesOnly=yes \
-              -o UserKnownHostsFile='$GITHUB_ACTION_PATH/github_known_hosts' -o StrictHostKeyChecking=yes"
+          if [ -n "$SERVER_READ_TOKEN" ]; then
+            basic="$(printf 'x-access-token:%s' "$SERVER_READ_TOKEN" | base64 | tr -d '\n')"
+            echo "::add-mask::$basic"
             export GIT_CONFIG_COUNT=1
-            export GIT_CONFIG_KEY_0=url.ssh://git@github.com/SchwarzDigits/sqlite-remote-server.insteadOf
-            export GIT_CONFIG_VALUE_0=https://github.com/SchwarzDigits/sqlite-remote-server
+            export GIT_CONFIG_KEY_0=http.https://github.com/SchwarzDigits/sqlite-remote-server.extraheader
+            export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
             export GOPRIVATE='github.com/SchwarzDigits/*'
+            unset basic SERVER_READ_TOKEN
           fi
           go install "github.com/SchwarzDigits/sqlite-remote-server/cmd/sqlite-remote-server@$VERSION"
         )
+        # Nor does the server started below inherit the token.
+        unset SERVER_READ_TOKEN
         url="ws://127.0.0.1:$PORT/v1/ws"
         jwks=""
         if [ -n "$TOKEN_JWKS_FILE" ]; then jwks="$GITHUB_WORKSPACE/$TOKEN_JWKS_FILE"; fi
@@ -146,34 +145,26 @@ runs:
         TOKEN_ISSUER: ${{ inputs.token-issuer }}
         TOKEN_LEEWAY: ${{ inputs.token-leeway }}
         ADMIN_PORT: ${{ inputs.admin-port }}
-        SERVER_DEPLOY_KEY: ${{ inputs.server-deploy-key }}
+        SERVER_READ_TOKEN: ${{ inputs.server-read-token }}
       run: |
         if ($env:ADMIN_PORT) { Write-Host "admin-port is not supported on Windows"; exit 1 }
-        # As in the bash step: the deploy key in a file of this step alone, removed whatever happens, GitHub's host keys
-        # pinned, and the URL's rewrite and GOPRIVATE in this step's environment only.
-        $keys = $null
+        # As in the bash step: the token as a basic Authorization header for the server's URL alone, in this step's
+        # environment only, masked, and cleared whatever go install does.
         $installed = $false
         try {
-          if ($env:SERVER_DEPLOY_KEY) {
-            $keys = Join-Path $env:RUNNER_TEMP ("server-deploy-key-" + [guid]::NewGuid())
-            New-Item -ItemType Directory -Path $keys | Out-Null
-            $key = Join-Path $keys 'key'
-            [IO.File]::WriteAllText($key, $env:SERVER_DEPLOY_KEY.Trim() + "`n")
-            # Owner-only rights, which OpenSSH requires of a private key file.
-            icacls $key /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
-            $knownHosts = Join-Path $env:GITHUB_ACTION_PATH 'github_known_hosts'
-            $env:GIT_SSH_COMMAND = "ssh -i '$($key -replace '\\', '/')' -o IdentitiesOnly=yes " +
-              "-o UserKnownHostsFile='$($knownHosts -replace '\\', '/')' -o StrictHostKeyChecking=yes"
+          if ($env:SERVER_READ_TOKEN) {
+            $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:SERVER_READ_TOKEN"))
+            Write-Output "::add-mask::$basic"
             $env:GIT_CONFIG_COUNT = '1'
-            $env:GIT_CONFIG_KEY_0 = 'url.ssh://git@github.com/SchwarzDigits/sqlite-remote-server.insteadOf'
-            $env:GIT_CONFIG_VALUE_0 = 'https://github.com/SchwarzDigits/sqlite-remote-server'
+            $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/SchwarzDigits/sqlite-remote-server.extraheader'
+            $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
             $env:GOPRIVATE = 'github.com/SchwarzDigits/*'
+            Remove-Variable basic
           }
           go install "github.com/SchwarzDigits/sqlite-remote-server/cmd/sqlite-remote-server@$env:VERSION"
           $installed = $LASTEXITCODE -eq 0
         } finally {
-          if ($keys) { Remove-Item -Recurse -Force $keys }
-          foreach ($name in 'GIT_SSH_COMMAND', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GOPRIVATE') {
+          foreach ($name in 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GOPRIVATE', 'SERVER_READ_TOKEN') {
             Remove-Item "env:$name" -ErrorAction SilentlyContinue
           }
         }

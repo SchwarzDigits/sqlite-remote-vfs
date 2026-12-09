@@ -16,8 +16,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Commit of github.com/SchwarzDigits/sqlite-remote-server that the tests run against. Raised deliberately, after
-  # the server's own CI passed. The server is private: the start-server action fetches it with the read-only deploy key
-  # in the secret SQLITE_REMOTE_SERVER_DEPLOY_KEY.
+  # the server's own CI passed. The server is private: the start-server action fetches it with the read-only token in
+  # the secret SQLITE_REMOTE_SERVER_READ_TOKEN.
   SERVER_VERSION: cf0049c087285fb409d51d7f580e6ea6b9dc1b8c
 
 # Every job starts that server with the start-server action, which sets SQLITE_REMOTE_TEST_URL. The tests that need a
@@ -42,11 +42,11 @@ jobs:
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
-          server-deploy-key: ${{ secrets.SQLITE_REMOTE_SERVER_DEPLOY_KEY }}
+          server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
-          server-deploy-key: ${{ secrets.SQLITE_REMOTE_SERVER_DEPLOY_KEY }}
+          server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
           port: "18091"
           url-variable: SQLITE_REMOTE_TEST_GATED_URL
           token-jwks-file: crates/sqlite-remote-vfs/tests/data/token-jwks.json
@@ -95,14 +95,14 @@ jobs:
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
-          server-deploy-key: ${{ secrets.SQLITE_REMOTE_SERVER_DEPLOY_KEY }}
+          server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
           store: postgres
           database-url: postgres://vfs:vfs@127.0.0.1:5432/vfs?sslmode=disable
       # A server that admits registered keys alone, with its administration listener, for registered.rs.
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
-          server-deploy-key: ${{ secrets.SQLITE_REMOTE_SERVER_DEPLOY_KEY }}
+          server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
           store: postgres
           database-url: postgres://vfs:vfs@127.0.0.1:5432/vfs?sslmode=disable
           port: "18094"
@@ -135,7 +135,7 @@ jobs:
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
-          server-deploy-key: ${{ secrets.SQLITE_REMOTE_SERVER_DEPLOY_KEY }}
+          server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
       # The tests load the extension from target/debug.
       - name: Build the extension
         run: cargo build -p sqlite-remote-vfs-ext
@@ -172,7 +172,7 @@ jobs:
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
-          server-deploy-key: ${{ secrets.SQLITE_REMOTE_SERVER_DEPLOY_KEY }}
+          server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
       - name: Format
         run: cargo fmt --check
       - name: Clippy
@@ -201,11 +201,11 @@ jobs:
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
-          server-deploy-key: ${{ secrets.SQLITE_REMOTE_SERVER_DEPLOY_KEY }}
+          server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
-          server-deploy-key: ${{ secrets.SQLITE_REMOTE_SERVER_DEPLOY_KEY }}
+          server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
           port: "18091"
           url-variable: SQLITE_REMOTE_TEST_GATED_URL
           token-jwks-file: crates/sqlite-remote-vfs/tests/data/token-jwks.json
@@ -276,11 +276,11 @@ jobs:
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
-          server-deploy-key: ${{ secrets.SQLITE_REMOTE_SERVER_DEPLOY_KEY }}
+          server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
-          server-deploy-key: ${{ secrets.SQLITE_REMOTE_SERVER_DEPLOY_KEY }}
+          server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
           port: "18091"
           url-variable: SQLITE_REMOTE_TEST_GATED_URL
           token-jwks-file: crates/sqlite-remote-vfs/tests/data/token-jwks.json
