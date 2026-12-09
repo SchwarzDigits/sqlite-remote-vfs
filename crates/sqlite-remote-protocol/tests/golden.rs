@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use prost::Message;
 use sqlite_remote_protocol::v1::{
     Block, Challenge, Changed, Changes, ClaimSlot, ClientFrame, CloseDb, Commit, CommitAck, Delete, DeleteSlot, Error,
-    ErrorCode, Fetch, Hello, HelloOk, LeaseRevoked, Ok, Open, Opened, Pages, Ping, Pong, Proof, Range, Resume,
-    ServerFrame, SetSlotLabel, SigAlg, Slot, client_frame, server_frame,
+    ErrorCode, Fetch, GetUsage, Hello, HelloOk, LeaseRevoked, Ok, Open, Opened, Pages, Ping, Pong, Proof, Range,
+    Resume, ServerFrame, SetSlotLabel, SigAlg, Slot, Usage, client_frame, server_frame,
 };
 
 const DB_ID: &str = "keystore";
@@ -91,6 +91,19 @@ fn samples() -> Vec<(&'static str, Frame)> {
                     sig_alg: SigAlg::Ed25519 as i32,
                     public_key: PUBLIC_KEY.to_vec(),
                     access_token: ACCESS_TOKEN.into(),
+                }),
+            ),
+        ),
+        (
+            "client_hello_ml_dsa_87_ecdsa_p384",
+            client(
+                1,
+                C::Hello(Hello {
+                    protocol_version: 1,
+                    instance_id: INSTANCE_ID.to_vec(),
+                    sig_alg: SigAlg::MlDsa87EcdsaP384 as i32,
+                    public_key: PUBLIC_KEY.to_vec(),
+                    access_token: String::new(),
                 }),
             ),
         ),
@@ -380,6 +393,29 @@ fn samples() -> Vec<(&'static str, Frame)> {
                     detail: "access token expired".into(),
                     current_version: 0,
                     lease_holder_since_ms: 0,
+                }),
+            ),
+        ),
+        (
+            "server_error_quota_exceeded",
+            server(
+                7,
+                S::Error(Error {
+                    code: ErrorCode::QuotaExceeded.into(),
+                    detail: "the bound of the key is reached".into(),
+                    current_version: 0,
+                    lease_holder_since_ms: 0,
+                }),
+            ),
+        ),
+        ("client_get_usage", client(8, C::GetUsage(GetUsage {}))),
+        (
+            "server_usage",
+            server(
+                8,
+                S::Usage(Usage {
+                    bound_bytes: 67_108_864,
+                    used_bytes: 1_048_576,
                 }),
             ),
         ),

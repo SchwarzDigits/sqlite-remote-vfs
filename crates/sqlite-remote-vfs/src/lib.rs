@@ -45,7 +45,7 @@ use std::time::Duration;
 
 use rsqlite_vfs::{register_vfs, registered_vfs};
 
-pub use crate::identity::{Algorithm, Shared, Signer, TokenSource, subject};
+pub use crate::identity::{Algorithm, LOGIN_CONTEXT, Shared, Signer, TokenSource, subject};
 pub use zeroize::Zeroizing;
 
 use crate::client::{Client, ClientConfig, ClientError};
@@ -331,7 +331,9 @@ pub enum Failure {
     /// The server rejected a commit, or after reconnecting it was at another version than this client expected, e.g.
     /// after a restore. Locally: IndexedDB rejected the commit.
     Rejected,
-    /// Locally: the browser's storage quota is exhausted.
+    /// The server refused a commit because it would take the databases of the client's key beyond the bound that the
+    /// key's registration set. Locally: the browser's storage quota is exhausted. SQLite gets `SQLITE_FULL` for the
+    /// commit.
     Full,
     /// With [`Config::refuse_plaintext`]: page 1 carried an unencrypted SQLite header on a read or a write. The read
     /// or write was refused with `SQLITE_PERM`; a write transaction rolled back, so the server holds no plaintext
@@ -388,6 +390,19 @@ pub struct Slot {
     /// Label of the key that held the slot before, if this claim took it from another key. That key's databases were
     /// deleted.
     pub replaced_label: Option<String>,
+}
+
+/// The storage of this VFS's key, as [`RemoteVfs::usage`] returns it. Both figures are logical bytes, as the client
+/// wrote them: a database counts its page count times its page size, the unit in which a registration's bound is set.
+/// What the server stores for the databases is more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Usage {
+    /// The bound of the key's registration: the most bytes its databases may hold. `None` if the key has no bound, or
+    /// the server does not require registered keys.
+    pub bound_bytes: Option<u64>,
+    /// The bytes the key's databases hold now, over all of them, also those that another instance wrote. A commit
+    /// beyond the bound fails with `SQLITE_FULL` and [`Failure::Full`].
+    pub used_bytes: u64,
 }
 
 impl fmt::Display for Error {
@@ -563,6 +578,19 @@ impl RemoteVfs {
     /// Fails if the server cannot be reached or rejects the request, e.g. a server without access tokens.
     pub fn claim_slot(&self) -> Result<Slot, Error> {
         crate::vfs::with_client(&self.inner, "claiming the slot", Client::claim_slot).map(slot_of)
+    }
+
+    /// Returns the bound of this VFS's key and the bytes its databases hold, as the server counts them now. It writes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server cannot be reached or rejects the request.
+    pub fn usage(&self) -> Result<Usage, Error> {
+        crate::vfs::with_client(&self.inner, "reading the usage", Client::usage).map(|usage| Usage {
+            bound_bytes: (usage.bound_bytes > 0).then_some(usage.bound_bytes),
+            used_bytes: usage.used_bytes,
+        })
     }
 
     /// Sets the label of the owner's slot, e.g. the ID of the device that holds it, at most 256 bytes. Only the key

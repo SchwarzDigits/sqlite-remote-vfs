@@ -11,6 +11,9 @@ IndexedDB, without a server.
 
 Status: works and is tested, not yet in production use. Versions are 0.x: the protocol and the API can still change.
 
+A sqlite-remote-vfs and a sqlite-remote-server of the same minor version work together: 0.7.x with 0.7.x. A change that
+breaks this raises the minor version of both projects. Patch versions are each project's own.
+
 ## Features
 
 - **Durable commits.** At `SQLITE_FCNTL_SYNC` the VFS sends all blocks changed by the transaction to the server and
@@ -26,9 +29,19 @@ Status: works and is tested, not yet in production use. Versions are 0.x: the pr
   (`plaintext_header_size`) of at most 72 bytes.
 - **Login by signature.** The application passes a `Signer`: an algorithm, a public key and a sign function. The
   server sends a challenge, verifies the signature and derives the client's subject from the public key. A client
-  can only open databases under its own subject. The VFS holds no key material. Supported algorithm: Ed25519.
+  can only open databases under its own subject. The VFS holds no key material. Supported algorithms: Ed25519,
+  ML-DSA-87 (FIPS 204) and the composite of ML-DSA-87 and ECDSA on P-384 (`id-MLDSA87-ECDSA-P384-SHA512` of
+  draft-ietf-lamps-pq-composite-sigs-19). The two post-quantum algorithms sign the login transcript under the context
+  `LOGIN_CONTEXT` (`sqlite-remote-auth-v1`).
   The signature is not bound to the connection, so a server the client connects to could relay another server's
   challenge. Use a separate key for each server.
+- **Registered keys (server option).** A server may admit only keys that its operator registered. It refuses an
+  unregistered key as it refuses a rejected access token: the registration fails with `Error::is_access_denied()`,
+  and an open with `SQLITE_AUTH`. A registration may bound the bytes the key's databases hold; a commit beyond the
+  bound fails with `SQLITE_FULL`, and `failure()` returns `Full`.
+- **Usage.** `RemoteVfs::usage()` asks the server for the bound of this VFS's key, `None` without one, and the bytes
+  its databases hold now, also those another instance wrote. Both are logical bytes, as the client wrote them: a
+  database counts its page count times its page size, the unit of the bound. The server stores more for them.
 - **Access tokens (optional).** For a server that admits only clients with a token from a token service, set
   `Server::token` to a `TokenSource`. The VFS asks it for a token before every login and sends it in the `Hello`;
   the token is opaque to the VFS. If the server rejects the token, the VFS asks once more. It reconnects with a new
@@ -54,8 +67,8 @@ Status: works and is tested, not yet in production use. Versions are 0.x: the pr
   slot. Other failures, such as an unreachable server, give `SQLITE_IOERR`. An application can therefore tell a
   database that is not stored from one it cannot reach.
 - **Why a database stopped.** After a failed commit or read, `RemoteVfs::failure()` tells why the open database can
-  no longer be used: `TakenOver` (another instance took it over), `Unreachable`, `Denied` (access token),
-  `Rejected` or `Full`. Closing and opening the database again resets it.
+  no longer be used: `TakenOver` (another instance took it over), `Unreachable`, `Denied` (access token or an
+  unregistered key), `Rejected` or `Full` (the key's bound, or the browser's storage quota). Closing and opening the database again resets it.
 - **Takeover without a request.** The server tells the holder of a database when another instance takes it over.
   `failure()` then returns `TakenOver`, and the function in `Server::on_takeover` is called with the database's name,
   never during a call from SQLite: in a browser at once, natively within one ping interval. While idle, the client
@@ -322,7 +335,7 @@ With a rate, latency is measured from the time a commit was due, so a server tha
 
 ## License
 
-Apache License 2.0, see [`LICENSE`](LICENSE).
+GNU Affero General Public License version 3 (AGPL-3.0-only), see [`LICENSE`](LICENSE).
 
 `vendor/libsqlite3-sys` contains third-party code under its own licenses: libsqlite3-sys under the MIT license
 (`vendor/libsqlite3-sys/LICENSE`), SQLite3 Multiple Ciphers under the MIT license

@@ -62,6 +62,11 @@ impl ClientError {
         matches!(self, Self::Server(e) if e.code() == pb::ErrorCode::SlotTaken)
     }
 
+    /// The commit would exceed the bound of the client's key.
+    pub fn is_quota_exceeded(&self) -> bool {
+        matches!(self, Self::Server(e) if e.code() == pb::ErrorCode::QuotaExceeded)
+    }
+
     pub fn is_lease_held(&self) -> bool {
         matches!(self, Self::Server(e) if e.code() == pb::ErrorCode::LeaseHeld)
     }
@@ -357,6 +362,14 @@ impl Client {
         match self.call(client_frame::Body::ClaimSlot(pb::ClaimSlot {}))? {
             server_frame::Body::Slot(slot) => Ok(slot),
             other => Err(ClientError::Protocol(format!("expected Slot, got {other:?}"))),
+        }
+    }
+
+    /// Returns the bound of this client's key and the bytes its databases hold.
+    pub fn usage(&mut self) -> Result<pb::Usage, ClientError> {
+        match self.call(client_frame::Body::GetUsage(pb::GetUsage {}))? {
+            server_frame::Body::Usage(usage) => Ok(usage),
+            other => Err(ClientError::Protocol(format!("expected Usage, got {other:?}"))),
         }
     }
 

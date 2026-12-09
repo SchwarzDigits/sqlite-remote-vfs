@@ -1,10 +1,10 @@
 name: Start page server
 description: >-
-  Installs sqlite-remote-server at the given commit, starts it in the background and sets the environment variable
+  Installs sqlite-remote-server at the given version, starts it in the background and sets the environment variable
   named in url-variable, by default SQLITE_REMOTE_TEST_URL, to its URL for the following steps.
 inputs:
   version:
-    description: Commit or version of github.com/SchwarzDigits/sqlite-remote-server.
+    description: Version of github.com/SchwarzDigits/sqlite-remote-server, a tag such as v0.7.0 or a commit.
     required: true
   store:
     description: memory or postgres.
@@ -27,6 +27,20 @@ inputs:
   token-leeway:
     description: Allowance for clock differences when checking access tokens, e.g. 1s.
     default: ""
+  server-read-token:
+    description: >-
+      A token that may read SchwarzDigits/sqlite-remote-server, which is private. The workflow passes its secret; a
+      composite action reads none itself. Empty, as in a pull request from a fork, installs as before, without a token.
+    default: ""
+  require-registered-key:
+    description: true to admit only keys registered through the administration listener.
+    default: "false"
+  admin-port:
+    description: >-
+      Port of the administration listener. If set, the action creates a CA, the listener's certificate and a client
+      certificate, and sets SQLITE_REMOTE_TEST_ADMIN_ADDR and SQLITE_REMOTE_TEST_ADMIN_CA_FILE, _CERT_FILE and
+      _KEY_FILE for the following steps. Not on Windows.
+    default: ""
 runs:
   using: composite
   steps:
@@ -46,21 +60,70 @@ runs:
         TOKEN_JWKS_FILE: ${{ inputs.token-jwks-file }}
         TOKEN_ISSUER: ${{ inputs.token-issuer }}
         TOKEN_LEEWAY: ${{ inputs.token-leeway }}
+        REQUIRE_REGISTERED_KEY: ${{ inputs.require-registered-key }}
+        ADMIN_PORT: ${{ inputs.admin-port }}
+        SERVER_READ_TOKEN: ${{ inputs.server-read-token }}
       run: |
-        go install "github.com/SchwarzDigits/sqlite-remote-server/cmd/sqlite-remote-server@$VERSION"
+        # With the token, git sends it as a basic Authorization header for the server's URL alone, the form
+        # actions/checkout uses. The header is this subshell's environment (GIT_CONFIG_*): it is in no argument, no file
+        # and, masked, in no log line, and it ends with the subshell, whatever go install does.
+        (
+          if [ -n "$SERVER_READ_TOKEN" ]; then
+            basic="$(printf 'x-access-token:%s' "$SERVER_READ_TOKEN" | base64 | tr -d '\n')"
+            echo "::add-mask::$basic"
+            export GIT_CONFIG_COUNT=1
+            export GIT_CONFIG_KEY_0=http.https://github.com/SchwarzDigits/sqlite-remote-server.extraheader
+            export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic"
+            export GOPRIVATE='github.com/SchwarzDigits/*'
+            unset basic SERVER_READ_TOKEN
+          fi
+          go install "github.com/SchwarzDigits/sqlite-remote-server/cmd/sqlite-remote-server@$VERSION"
+        )
+        # Nor does the server started below inherit the token.
+        unset SERVER_READ_TOKEN
         url="ws://127.0.0.1:$PORT/v1/ws"
         jwks=""
         if [ -n "$TOKEN_JWKS_FILE" ]; then jwks="$GITHUB_WORKSPACE/$TOKEN_JWKS_FILE"; fi
+        # The administration listener's certificates, made for this run alone: a CA, the listener's certificate for
+        # 127.0.0.1 and the admitted client's certificate.
+        tls="$RUNNER_TEMP/sqlite-remote-server-admin-$PORT"
+        admin_cert="" admin_key="" admin_ca="" admin_client=""
+        if [ -n "$ADMIN_PORT" ]; then
+          mkdir -p "$tls"
+          new_key() { openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$tls/$1.key" \
+            -subj "/CN=$2" "${@:3}"; }
+          new_key ca test-ca -x509 -days 1 -out "$tls/ca.crt"
+          for party in server client; do
+            name=sqlite-remote-server usage="subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth"
+            if [ "$party" = client ]; then name=sqlite-remote-vfs-tests usage="extendedKeyUsage=clientAuth"; fi
+            new_key "$party" "$name" -out "$tls/$party.csr"
+            openssl x509 -req -in "$tls/$party.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" -CAcreateserial -days 1 \
+              -out "$tls/$party.crt" -extfile <(printf "$usage\n")
+          done
+          admin_cert="$tls/server.crt" admin_key="$tls/server.key" admin_ca="$tls/ca.crt"
+          admin_client=sqlite-remote-vfs-tests
+        fi
         log="$RUNNER_TEMP/sqlite-remote-server-$PORT.log"
         # The browser tests load their page from 127.0.0.1 on another port.
         SQLITE_REMOTE_PORT="$PORT" SQLITE_REMOTE_SERVER_ID="$url" SQLITE_REMOTE_STORE="$STORE" \
           SQLITE_REMOTE_DATABASE_URL="$DATABASE_URL" SQLITE_REMOTE_ALLOWED_ORIGINS='127.0.0.1:*,localhost:*' \
           SQLITE_REMOTE_TOKEN_JWKS_FILE="$jwks" SQLITE_REMOTE_TOKEN_ISSUER="$TOKEN_ISSUER" \
-          SQLITE_REMOTE_TOKEN_LEEWAY="$TOKEN_LEEWAY" \
+          SQLITE_REMOTE_TOKEN_LEEWAY="$TOKEN_LEEWAY" SQLITE_REMOTE_REQUIRE_REGISTERED_KEY="$REQUIRE_REGISTERED_KEY" \
+          SQLITE_REMOTE_ADMIN_PORT="$ADMIN_PORT" SQLITE_REMOTE_ADMIN_TLS_CERT_FILE="$admin_cert" \
+          SQLITE_REMOTE_ADMIN_TLS_KEY_FILE="$admin_key" SQLITE_REMOTE_ADMIN_CLIENT_CA_FILE="$admin_ca" \
+          SQLITE_REMOTE_ADMIN_CLIENT_NAME="$admin_client" \
           nohup "$(go env GOPATH)/bin/sqlite-remote-server" > "$log" 2>&1 &
         for _ in $(seq 100); do
           if curl -sf "http://127.0.0.1:$PORT/.well-known/ready" > /dev/null; then
             echo "$URL_VARIABLE=$url" >> "$GITHUB_ENV"
+            if [ -n "$ADMIN_PORT" ]; then
+              {
+                echo "SQLITE_REMOTE_TEST_ADMIN_ADDR=127.0.0.1:$ADMIN_PORT"
+                echo "SQLITE_REMOTE_TEST_ADMIN_CA_FILE=$tls/ca.crt"
+                echo "SQLITE_REMOTE_TEST_ADMIN_CERT_FILE=$tls/client.crt"
+                echo "SQLITE_REMOTE_TEST_ADMIN_KEY_FILE=$tls/client.key"
+              } >> "$GITHUB_ENV"
+            fi
             exit 0
           fi
           sleep 0.2
@@ -81,9 +144,31 @@ runs:
         TOKEN_JWKS_FILE: ${{ inputs.token-jwks-file }}
         TOKEN_ISSUER: ${{ inputs.token-issuer }}
         TOKEN_LEEWAY: ${{ inputs.token-leeway }}
+        ADMIN_PORT: ${{ inputs.admin-port }}
+        SERVER_READ_TOKEN: ${{ inputs.server-read-token }}
       run: |
-        go install "github.com/SchwarzDigits/sqlite-remote-server/cmd/sqlite-remote-server@$env:VERSION"
-        if ($LASTEXITCODE -ne 0) { exit 1 }
+        if ($env:ADMIN_PORT) { Write-Host "admin-port is not supported on Windows"; exit 1 }
+        # As in the bash step: the token as a basic Authorization header for the server's URL alone, in this step's
+        # environment only, masked, and cleared whatever go install does.
+        $installed = $false
+        try {
+          if ($env:SERVER_READ_TOKEN) {
+            $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("x-access-token:$env:SERVER_READ_TOKEN"))
+            Write-Output "::add-mask::$basic"
+            $env:GIT_CONFIG_COUNT = '1'
+            $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/SchwarzDigits/sqlite-remote-server.extraheader'
+            $env:GIT_CONFIG_VALUE_0 = "AUTHORIZATION: basic $basic"
+            $env:GOPRIVATE = 'github.com/SchwarzDigits/*'
+            Remove-Variable basic
+          }
+          go install "github.com/SchwarzDigits/sqlite-remote-server/cmd/sqlite-remote-server@$env:VERSION"
+          $installed = $LASTEXITCODE -eq 0
+        } finally {
+          foreach ($name in 'GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0', 'GOPRIVATE', 'SERVER_READ_TOKEN') {
+            Remove-Item "env:$name" -ErrorAction SilentlyContinue
+          }
+        }
+        if (-not $installed) { exit 1 }
         $url = "ws://127.0.0.1:$env:PORT/v1/ws"
         $jwks = ''
         if ($env:TOKEN_JWKS_FILE) { $jwks = Join-Path $env:GITHUB_WORKSPACE $env:TOKEN_JWKS_FILE }

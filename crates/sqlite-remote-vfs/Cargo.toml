@@ -40,6 +40,9 @@ web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "MessageEven
 # Only the tests create keys and sign. The crate itself only uses the `Signer` it is given.
 ed25519-dalek = { version = "2", default-features = false }
 getrandom = "0.3"
+# ML-DSA-87 and ECDSA on P-384, for the tests of the post-quantum logins.
+ml-dsa = "0.1"
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 # SQLite3 Multiple Ciphers instead of plain SQLite, so the tests run with encryption above the VFS.
 # The default features stay on: the build script refers to pkg-config and vcpkg, which they bring, also when it
 # bundles SQLite.

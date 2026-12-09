@@ -8,7 +8,7 @@ pub struct ClientFrame {
     /// 14 is reserved for recovery after a server restore.
     #[prost(
         oneof = "client_frame::Body",
-        tags = "10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22"
+        tags = "10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 23"
     )]
     pub body: ::core::option::Option<client_frame::Body>,
 }
@@ -41,6 +41,8 @@ pub mod client_frame {
         DeleteSlot(super::DeleteSlot),
         #[prost(message, tag = "22")]
         SetSlotLabel(super::SetSlotLabel),
+        #[prost(message, tag = "23")]
+        GetUsage(super::GetUsage),
     }
 }
 /// A frame from the server to the client.
@@ -51,7 +53,7 @@ pub struct ServerFrame {
     pub request_id: u64,
     #[prost(
         oneof = "server_frame::Body",
-        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+        tags = "10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21"
     )]
     pub body: ::core::option::Option<server_frame::Body>,
 }
@@ -81,6 +83,8 @@ pub mod server_frame {
         Changes(super::Changes),
         #[prost(message, tag = "20")]
         Slot(super::Slot),
+        #[prost(message, tag = "21")]
+        Usage(super::Usage),
     }
 }
 /// First frame on a connection. The server answers with a `Challenge`, or with an `Error` if the frame is invalid or
@@ -409,6 +413,24 @@ pub struct Slot {
     #[prost(string, tag = "3")]
     pub replaced_label: ::prost::alloc::string::String,
 }
+/// Asks how many bytes the databases of this connection's key hold, and the bound of its registration. Answered with
+/// `Usage`. It writes nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetUsage {}
+/// The storage of this connection's key, in answer to `GetUsage`. Both figures are logical bytes, as the client wrote
+/// them: a database counts its page count times its page size, the unit in which a registration's bound is set. They
+/// are not what the server stores for the databases, which is more.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Usage {
+    /// The bound of the key's registration: the most bytes its databases may hold. 0 if the key has no bound, or the
+    /// server does not require registered keys.
+    #[prost(uint64, tag = "1")]
+    pub bound_bytes: u64,
+    /// The bytes the key's databases hold now, over all of them. A commit beyond the bound fails with
+    /// ERROR_CODE_QUOTA_EXCEEDED.
+    #[prost(uint64, tag = "2")]
+    pub used_bytes: u64,
+}
 /// Keeps the connection open and renews the leases of all databases open on it. The server renews a lease only if
 /// at least half of lease_ttl_ms has passed since its last renewal. Answered with `Pong`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -450,12 +472,22 @@ pub struct Error {
     #[prost(uint64, tag = "4")]
     pub lease_holder_since_ms: u64,
 }
-/// Signature algorithm of the client's key pair.
+/// Signature algorithm of the client's key pair. ML-DSA-87 and the composite sign the login transcript under the
+/// context "sqlite-remote-auth-v1", the transcript's own label, which keeps a login signature apart from every other use
+/// of the same key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum SigAlg {
     Unspecified = 0,
+    /// Ed25519 (RFC 8032). The public key has 32 bytes, the signature 64.
     Ed25519 = 1,
+    /// ML-DSA-87 (FIPS 204), pure. The public key has 2592 bytes, the signature 4627.
+    MlDsa87 = 2,
+    /// The composite id-MLDSA87-ECDSA-P384-SHA512 of draft-ietf-lamps-pq-composite-sigs-19: ML-DSA-87 and ECDSA with
+    /// SHA-384 on P-384, both over the composite's message representative. The public key is the ML-DSA-87 key followed
+    /// by the uncompressed P-384 point, 2689 bytes; the signature is the ML-DSA-87 signature followed by the DER ECDSA
+    /// signature, 4635 to 4731 bytes.
+    MlDsa87EcdsaP384 = 3,
 }
 impl SigAlg {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -466,6 +498,8 @@ impl SigAlg {
         match self {
             Self::Unspecified => "SIG_ALG_UNSPECIFIED",
             Self::Ed25519 => "SIG_ALG_ED25519",
+            Self::MlDsa87 => "SIG_ALG_ML_DSA_87",
+            Self::MlDsa87EcdsaP384 => "SIG_ALG_ML_DSA_87_ECDSA_P384",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -473,6 +507,8 @@ impl SigAlg {
         match value {
             "SIG_ALG_UNSPECIFIED" => Some(Self::Unspecified),
             "SIG_ALG_ED25519" => Some(Self::Ed25519),
+            "SIG_ALG_ML_DSA_87" => Some(Self::MlDsa87),
+            "SIG_ALG_ML_DSA_87_ECDSA_P384" => Some(Self::MlDsa87EcdsaP384),
             _ => None,
         }
     }
@@ -498,12 +534,13 @@ pub enum ErrorCode {
     BadRequest = 7,
     /// The commit exceeds the server's size limit for one commit.
     TooLarge = 8,
+    /// The commit would take the databases of the client's key beyond the bound its registration set.
     QuotaExceeded = 9,
     RateLimited = 10,
     /// Unexpected error on the server. Details are only in the server's log.
     Internal = 11,
     /// The server requires an access token (`Hello.access_token`), and the token is missing, invalid, expired, or bound
-    /// to another key.
+    /// to another key. Or the server admits registered keys alone, and the client's key is not registered.
     AccessDenied = 12,
     /// Another key holds the owner's slot. See `ClaimSlot`.
     SlotTaken = 13,

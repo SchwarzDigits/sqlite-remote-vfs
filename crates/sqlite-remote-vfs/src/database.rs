@@ -35,8 +35,8 @@ pub(crate) enum Broken {
     Refused(String),
     /// The server rejected the access token when the client reconnected. SQLite gets `SQLITE_AUTH` for a commit.
     Denied(String),
-    /// Locally: the browser's storage quota is exhausted. SQLite gets `SQLITE_FULL`.
-    #[cfg(target_arch = "wasm32")]
+    /// The server refused a commit because it would exceed the bound of the client's key. Locally: the browser's
+    /// storage quota is exhausted. SQLite gets `SQLITE_FULL`.
     Full(String),
     /// With [`Config::refuse_plaintext`](crate::Config::refuse_plaintext): page 1 carried an unencrypted SQLite
     /// header. Only that read or write is refused, with `SQLITE_PERM`; the database itself is not broken.
@@ -274,6 +274,9 @@ impl Database {
                     }
                     crate::platform::pause(RECONNECT_PAUSE);
                     stats.resent_commits += 1;
+                }
+                Err(err) if err.is_quota_exceeded() => {
+                    return Err(remote.break_with(Broken::Full(err.to_string())));
                 }
                 Err(ClientError::Server(e)) => {
                     return Err(remote.break_with(Broken::Refused(format!(

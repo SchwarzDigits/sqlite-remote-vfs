@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
-use sqlite_remote_vfs::{Algorithm, Cache, Config, Failure, Load, Memory, RemoteVfs, Server, Signer, Store};
+use sqlite_remote_vfs::{Algorithm, Cache, Config, Failure, Load, Memory, RemoteVfs, Server, Signer, Store, Usage};
 
 const KEY: [u8; 32] = [0x11; 32];
 const OTHER_KEY: [u8; 32] = [0x22; 32];
@@ -1366,4 +1366,31 @@ fn refused_plaintext_fails_the_read_of_a_database_stored_in_plaintext() {
         .expect_err("a plaintext header must not be read");
     assert_eq!(err.sqlite_error_code(), Some(ErrorCode::PermissionDenied), "{err}");
     assert_eq!(refusing.failure(), Some(Failure::Plaintext));
+}
+
+#[test]
+fn usage_counts_the_databases_of_the_key() {
+    let Some(url) = server_url() else { return };
+    let vfs = register(Config::server(&url, TestSigner::fresh()));
+    assert_eq!(
+        vfs.usage().unwrap(),
+        Usage {
+            bound_bytes: None,
+            used_bytes: 0
+        }
+    );
+
+    let conn = open(&vfs, "db", &KEY).unwrap();
+    conn.execute_batch(CREATE).unwrap();
+    insert_rows(&conn, 0, 20, 1000);
+    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0)).unwrap();
+    let page_count: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap();
+    assert_eq!(
+        vfs.usage().unwrap(),
+        Usage {
+            bound_bytes: None,
+            used_bytes: (page_count * page_size) as u64
+        },
+        "logical bytes: page count times page size, and no bound without registered keys"
+    );
 }
