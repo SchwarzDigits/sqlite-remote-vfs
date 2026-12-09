@@ -38,7 +38,7 @@ web-sys = { version = "0.3", features = ["Blob", "BlobPropertyBag", "MessageEven
 
 [dev-dependencies]
 # Only the tests create keys and sign. The crate itself only uses the `Signer` it is given.
-ed25519-dalek = { version = "2", default-features = false }
+ed25519-dalek = { version = "3", default-features = false }
 getrandom = "0.3"
 # ML-DSA-87 and ECDSA on P-384, for the tests of the post-quantum logins.
 ml-dsa = "0.1"
