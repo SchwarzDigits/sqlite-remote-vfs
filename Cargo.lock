@@ -1556,7 +1556,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "sqlite-remote-harness"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ed25519-dalek",
  "getrandom 0.3.4",
@@ -1567,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "sqlite-remote-protocol"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "prost",
  "prost-build",
@@ -1576,7 +1576,7 @@ dependencies = [
 
 [[package]]
 name = "sqlite-remote-vfs"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -1602,14 +1602,14 @@ dependencies = [
 
 [[package]]
 name = "sqlite-remote-vfs-ext"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "sqlite-remote-vfs-ffi",
 ]
 
 [[package]]
 name = "sqlite-remote-vfs-ffi"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "libsqlite3-sys",
  "sqlite-remote-vfs",
