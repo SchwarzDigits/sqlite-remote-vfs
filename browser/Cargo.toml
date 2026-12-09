@@ -3,7 +3,7 @@ name = "sqlite-remote-vfs-browser"
 version = "0.1.0"
 description = "SQLite with SQLite3 Multiple Ciphers on a Rust VFS, in the browser"
 edition = "2024"
-license = "Apache-2.0"
+license = "AGPL-3.0-only"
 rust-version = "1.97"
 publish = false
 

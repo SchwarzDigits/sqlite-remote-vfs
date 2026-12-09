@@ -332,7 +332,7 @@ With a rate, latency is measured from the time a commit was due, so a server tha
 
 ## License
 
-Apache License 2.0, see [`LICENSE`](LICENSE).
+GNU Affero General Public License version 3 (AGPL-3.0-only), see [`LICENSE`](LICENSE).
 
 `vendor/libsqlite3-sys` contains third-party code under its own licenses: libsqlite3-sys under the MIT license
 (`vendor/libsqlite3-sys/LICENSE`), SQLite3 Multiple Ciphers under the MIT license

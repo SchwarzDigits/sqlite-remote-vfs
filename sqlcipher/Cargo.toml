@@ -2,7 +2,7 @@
 name = "sqlite-remote-vfs-sqlcipher"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "AGPL-3.0-only"
 publish = false
 description = "Tests of sqlite-remote-vfs with SQLCipher instead of SQLite3 Multiple Ciphers"
 

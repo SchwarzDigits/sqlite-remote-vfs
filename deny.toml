@@ -19,8 +19,8 @@ all-features = false
 feature-depth = 1
 
 [licenses]
-# The workspace crates are Apache-2.0 and `publish = false`. They are left out, so that the list below is a pure
-# dependency policy.
+# The workspace crates are AGPL-3.0-only. Those with `publish = false` are left out, so that the list below is a pure
+# dependency policy; the two crates of the C interface, which name no `publish`, are let through by name below.
 private = { ignore = true }
 # Only permissive licenses. A dependency whose license expression this list does not satisfy blocks the build, also a
 # transitive one. That is how a copyleft dependency shows up before it lands.
@@ -36,6 +36,11 @@ allow = [
     "CC0-1.0",
     "Zlib",
     "CDLA-Permissive-2.0",
+]
+# This project's own crates of the C interface, under the project's license. No dependency is let through under it.
+exceptions = [
+    { crate = "sqlite-remote-vfs-ext", allow = ["AGPL-3.0-only"] },
+    { crate = "sqlite-remote-vfs-ffi", allow = ["AGPL-3.0-only"] },
 ]
 # Crates whose license cannot be detected with at least this confidence from their source tree are rejected.
 confidence-threshold = 0.93
