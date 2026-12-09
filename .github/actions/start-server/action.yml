@@ -27,6 +27,15 @@ inputs:
   token-leeway:
     description: Allowance for clock differences when checking access tokens, e.g. 1s.
     default: ""
+  require-registered-key:
+    description: true to admit only keys registered through the administration listener.
+    default: "false"
+  admin-port:
+    description: >-
+      Port of the administration listener. If set, the action creates a CA, the listener's certificate and a client
+      certificate, and sets SQLITE_REMOTE_TEST_ADMIN_ADDR and SQLITE_REMOTE_TEST_ADMIN_CA_FILE, _CERT_FILE and
+      _KEY_FILE for the following steps. Not on Windows.
+    default: ""
 runs:
   using: composite
   steps:
@@ -46,21 +55,53 @@ runs:
         TOKEN_JWKS_FILE: ${{ inputs.token-jwks-file }}
         TOKEN_ISSUER: ${{ inputs.token-issuer }}
         TOKEN_LEEWAY: ${{ inputs.token-leeway }}
+        REQUIRE_REGISTERED_KEY: ${{ inputs.require-registered-key }}
+        ADMIN_PORT: ${{ inputs.admin-port }}
       run: |
         go install "github.com/SchwarzDigits/sqlite-remote-server/cmd/sqlite-remote-server@$VERSION"
         url="ws://127.0.0.1:$PORT/v1/ws"
         jwks=""
         if [ -n "$TOKEN_JWKS_FILE" ]; then jwks="$GITHUB_WORKSPACE/$TOKEN_JWKS_FILE"; fi
+        # The administration listener's certificates, made for this run alone: a CA, the listener's certificate for
+        # 127.0.0.1 and the admitted client's certificate.
+        tls="$RUNNER_TEMP/sqlite-remote-server-admin-$PORT"
+        admin_cert="" admin_key="" admin_ca="" admin_client=""
+        if [ -n "$ADMIN_PORT" ]; then
+          mkdir -p "$tls"
+          new_key() { openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$tls/$1.key" \
+            -subj "/CN=$2" "${@:3}"; }
+          new_key ca test-ca -x509 -days 1 -out "$tls/ca.crt"
+          for party in server client; do
+            name=sqlite-remote-server usage="subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth"
+            if [ "$party" = client ]; then name=sqlite-remote-vfs-tests usage="extendedKeyUsage=clientAuth"; fi
+            new_key "$party" "$name" -out "$tls/$party.csr"
+            openssl x509 -req -in "$tls/$party.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" -CAcreateserial -days 1 \
+              -out "$tls/$party.crt" -extfile <(printf "$usage\n")
+          done
+          admin_cert="$tls/server.crt" admin_key="$tls/server.key" admin_ca="$tls/ca.crt"
+          admin_client=sqlite-remote-vfs-tests
+        fi
         log="$RUNNER_TEMP/sqlite-remote-server-$PORT.log"
         # The browser tests load their page from 127.0.0.1 on another port.
         SQLITE_REMOTE_PORT="$PORT" SQLITE_REMOTE_SERVER_ID="$url" SQLITE_REMOTE_STORE="$STORE" \
           SQLITE_REMOTE_DATABASE_URL="$DATABASE_URL" SQLITE_REMOTE_ALLOWED_ORIGINS='127.0.0.1:*,localhost:*' \
           SQLITE_REMOTE_TOKEN_JWKS_FILE="$jwks" SQLITE_REMOTE_TOKEN_ISSUER="$TOKEN_ISSUER" \
-          SQLITE_REMOTE_TOKEN_LEEWAY="$TOKEN_LEEWAY" \
+          SQLITE_REMOTE_TOKEN_LEEWAY="$TOKEN_LEEWAY" SQLITE_REMOTE_REQUIRE_REGISTERED_KEY="$REQUIRE_REGISTERED_KEY" \
+          SQLITE_REMOTE_ADMIN_PORT="$ADMIN_PORT" SQLITE_REMOTE_ADMIN_TLS_CERT_FILE="$admin_cert" \
+          SQLITE_REMOTE_ADMIN_TLS_KEY_FILE="$admin_key" SQLITE_REMOTE_ADMIN_CLIENT_CA_FILE="$admin_ca" \
+          SQLITE_REMOTE_ADMIN_CLIENT_NAME="$admin_client" \
           nohup "$(go env GOPATH)/bin/sqlite-remote-server" > "$log" 2>&1 &
         for _ in $(seq 100); do
           if curl -sf "http://127.0.0.1:$PORT/.well-known/ready" > /dev/null; then
             echo "$URL_VARIABLE=$url" >> "$GITHUB_ENV"
+            if [ -n "$ADMIN_PORT" ]; then
+              {
+                echo "SQLITE_REMOTE_TEST_ADMIN_ADDR=127.0.0.1:$ADMIN_PORT"
+                echo "SQLITE_REMOTE_TEST_ADMIN_CA_FILE=$tls/ca.crt"
+                echo "SQLITE_REMOTE_TEST_ADMIN_CERT_FILE=$tls/client.crt"
+                echo "SQLITE_REMOTE_TEST_ADMIN_KEY_FILE=$tls/client.key"
+              } >> "$GITHUB_ENV"
+            fi
             exit 0
           fi
           sleep 0.2
@@ -81,7 +122,9 @@ runs:
         TOKEN_JWKS_FILE: ${{ inputs.token-jwks-file }}
         TOKEN_ISSUER: ${{ inputs.token-issuer }}
         TOKEN_LEEWAY: ${{ inputs.token-leeway }}
+        ADMIN_PORT: ${{ inputs.admin-port }}
       run: |
+        if ($env:ADMIN_PORT) { Write-Host "admin-port is not supported on Windows"; exit 1 }
         go install "github.com/SchwarzDigits/sqlite-remote-server/cmd/sqlite-remote-server@$env:VERSION"
         if ($LASTEXITCODE -ne 0) { exit 1 }
         $url = "ws://127.0.0.1:$env:PORT/v1/ws"
