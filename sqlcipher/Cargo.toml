@@ -11,8 +11,8 @@ description = "Tests of sqlite-remote-vfs with SQLCipher instead of SQLite3 Mult
 [workspace]
 
 [dev-dependencies]
-ed25519-dalek = { version = "2", default-features = false }
+ed25519-dalek = { version = "3", default-features = false }
 getrandom = "0.3"
 # SQLCipher, built together with OpenSSL, so no system OpenSSL is needed.
-rusqlite = { version = "0.38", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled-sqlcipher-vendored-openssl"] }
 sqlite-remote-vfs = { path = "../crates/sqlite-remote-vfs" }
