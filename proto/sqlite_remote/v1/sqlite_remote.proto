@@ -77,10 +77,20 @@ message Hello {
   reserved "dev_subject";
 }
 
-// Signature algorithm of the client's key pair.
+// Signature algorithm of the client's key pair. ML-DSA-87 and the composite sign the login transcript under the
+// context "sqlite-remote-auth-v1", the transcript's own label, which keeps a login signature apart from every other use
+// of the same key.
 enum SigAlg {
   SIG_ALG_UNSPECIFIED = 0;
+  // Ed25519 (RFC 8032). The public key has 32 bytes, the signature 64.
   SIG_ALG_ED25519 = 1;
+  // ML-DSA-87 (FIPS 204), pure. The public key has 2592 bytes, the signature 4627.
+  SIG_ALG_ML_DSA_87 = 2;
+  // The composite id-MLDSA87-ECDSA-P384-SHA512 of draft-ietf-lamps-pq-composite-sigs-19: ML-DSA-87 and ECDSA with
+  // SHA-384 on P-384, both over the composite's message representative. The public key is the ML-DSA-87 key followed
+  // by the uncompressed P-384 point, 2689 bytes; the signature is the ML-DSA-87 signature followed by the DER ECDSA
+  // signature, 4635 to 4731 bytes.
+  SIG_ALG_ML_DSA_87_ECDSA_P384 = 3;
 }
 
 // Answer to `Hello`, with the Hello's request_id. The client answers with a `Proof`.
@@ -373,12 +383,13 @@ enum ErrorCode {
   ERROR_CODE_BAD_REQUEST = 7;
   // The commit exceeds the server's size limit for one commit.
   ERROR_CODE_TOO_LARGE = 8;
+  // The commit would take the databases of the client's key beyond the bound its registration set.
   ERROR_CODE_QUOTA_EXCEEDED = 9;
   ERROR_CODE_RATE_LIMITED = 10;
   // Unexpected error on the server. Details are only in the server's log.
   ERROR_CODE_INTERNAL = 11;
   // The server requires an access token (`Hello.access_token`), and the token is missing, invalid, expired, or bound
-  // to another key.
+  // to another key. Or the server admits registered keys alone, and the client's key is not registered.
   ERROR_CODE_ACCESS_DENIED = 12;
   // Another key holds the owner's slot. See `ClaimSlot`.
   ERROR_CODE_SLOT_TAKEN = 13;

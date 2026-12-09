@@ -456,7 +456,6 @@ impl SQLiteIoMethods for Io {
         };
         match main.commit() {
             Ok(()) => SQLITE_OK,
-            #[cfg(target_arch = "wasm32")]
             Err(Broken::Full(_)) => rsqlite_vfs::ffi::SQLITE_FULL,
             Err(Broken::Denied(_)) => rsqlite_vfs::ffi::SQLITE_AUTH,
             Err(_) => SQLITE_IOERR_FSYNC,
@@ -686,7 +685,6 @@ fn failure_of(broken: &Broken) -> Failure {
         Broken::Uncertain(_) => Failure::Unreachable,
         Broken::Denied(_) => Failure::Denied,
         Broken::Diverged(_) | Broken::Refused(_) => Failure::Rejected,
-        #[cfg(target_arch = "wasm32")]
         Broken::Full(_) => Failure::Full,
         Broken::Plaintext => Failure::Plaintext,
     }
@@ -774,6 +772,7 @@ mod tests {
         assert_eq!(failure_of(&Broken::Diverged("version".into())), Failure::Rejected);
         assert_eq!(failure_of(&Broken::Plaintext), Failure::Plaintext);
         assert_eq!(failure_of(&Broken::Refused("too large".into())), Failure::Rejected);
+        assert_eq!(failure_of(&Broken::Full("bound".into())), Failure::Full);
     }
 
     /// Page 1 of an empty plain SQLite database with 4096-byte pages, as SQLite writes it.

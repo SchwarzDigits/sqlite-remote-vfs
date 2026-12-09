@@ -62,6 +62,11 @@ impl ClientError {
         matches!(self, Self::Server(e) if e.code() == pb::ErrorCode::SlotTaken)
     }
 
+    /// The commit would exceed the bound of the client's key.
+    pub fn is_quota_exceeded(&self) -> bool {
+        matches!(self, Self::Server(e) if e.code() == pb::ErrorCode::QuotaExceeded)
+    }
+
     pub fn is_lease_held(&self) -> bool {
         matches!(self, Self::Server(e) if e.code() == pb::ErrorCode::LeaseHeld)
     }

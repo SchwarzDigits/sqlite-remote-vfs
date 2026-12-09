@@ -95,6 +95,19 @@ fn samples() -> Vec<(&'static str, Frame)> {
             ),
         ),
         (
+            "client_hello_ml_dsa_87_ecdsa_p384",
+            client(
+                1,
+                C::Hello(Hello {
+                    protocol_version: 1,
+                    instance_id: INSTANCE_ID.to_vec(),
+                    sig_alg: SigAlg::MlDsa87EcdsaP384 as i32,
+                    public_key: PUBLIC_KEY.to_vec(),
+                    access_token: String::new(),
+                }),
+            ),
+        ),
+        (
             "server_challenge",
             server(
                 1,
@@ -378,6 +391,18 @@ fn samples() -> Vec<(&'static str, Frame)> {
                 S::Error(Error {
                     code: ErrorCode::AccessDenied.into(),
                     detail: "access token expired".into(),
+                    current_version: 0,
+                    lease_holder_since_ms: 0,
+                }),
+            ),
+        ),
+        (
+            "server_error_quota_exceeded",
+            server(
+                7,
+                S::Error(Error {
+                    code: ErrorCode::QuotaExceeded.into(),
+                    detail: "the bound of the key is reached".into(),
                     current_version: 0,
                     lease_holder_since_ms: 0,
                 }),

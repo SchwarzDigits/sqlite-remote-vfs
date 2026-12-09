@@ -45,7 +45,7 @@ use std::time::Duration;
 
 use rsqlite_vfs::{register_vfs, registered_vfs};
 
-pub use crate::identity::{Algorithm, Shared, Signer, TokenSource, subject};
+pub use crate::identity::{Algorithm, LOGIN_CONTEXT, Shared, Signer, TokenSource, subject};
 pub use zeroize::Zeroizing;
 
 use crate::client::{Client, ClientConfig, ClientError};
@@ -331,7 +331,9 @@ pub enum Failure {
     /// The server rejected a commit, or after reconnecting it was at another version than this client expected, e.g.
     /// after a restore. Locally: IndexedDB rejected the commit.
     Rejected,
-    /// Locally: the browser's storage quota is exhausted.
+    /// The server refused a commit because it would take the databases of the client's key beyond the bound that the
+    /// key's registration set. Locally: the browser's storage quota is exhausted. SQLite gets `SQLITE_FULL` for the
+    /// commit.
     Full,
     /// With [`Config::refuse_plaintext`]: page 1 carried an unencrypted SQLite header on a read or a write. The read
     /// or write was refused with `SQLITE_PERM`; a write transaction rolled back, so the server holds no plaintext

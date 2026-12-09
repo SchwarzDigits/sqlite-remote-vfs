@@ -33,12 +33,25 @@ pub trait Shared {}
 #[cfg(target_arch = "wasm32")]
 impl<T> Shared for T {}
 
-/// Signature algorithm used for the login.
+/// Signature algorithm used for the login. Under ML-DSA-87 and the composite, the signer signs the login transcript
+/// under the context [`LOGIN_CONTEXT`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Algorithm {
+    /// Ed25519 (RFC 8032): a public key of 32 bytes, a signature of 64.
     Ed25519,
+    /// ML-DSA-87 (FIPS 204), pure: a public key of 2592 bytes, a signature of 4627.
+    MlDsa87,
+    /// The composite `id-MLDSA87-ECDSA-P384-SHA512` of draft-ietf-lamps-pq-composite-sigs-19: a public key of 2689
+    /// bytes (the ML-DSA-87 key, then the uncompressed P-384 point), a signature of 4635 to 4731 bytes (the ML-DSA-87
+    /// signature, then the DER ECDSA signature).
+    MlDsa87EcdsaP384,
 }
+
+/// The signature context of a login under [`Algorithm::MlDsa87`] and [`Algorithm::MlDsa87EcdsaP384`]: the login
+/// transcript's own label. It keeps a login signature apart from every other use of the same key. Ed25519 has no
+/// context.
+pub const LOGIN_CONTEXT: &[u8] = TRANSCRIPT_LABEL;
 
 /// Signs the login challenge with the client's private key.
 ///
@@ -51,7 +64,8 @@ pub trait Signer: Shared {
     /// Public key. The server derives the subject from it.
     fn public_key(&self) -> Vec<u8>;
 
-    /// Signs a login transcript and returns the signature.
+    /// Signs a login transcript and returns the signature: under ML-DSA-87 and the composite with the context
+    /// [`LOGIN_CONTEXT`], the composite's signature being the ML-DSA-87 signature followed by the DER ECDSA signature.
     fn sign(&self, message: &[u8]) -> Vec<u8>;
 }
 
@@ -128,6 +142,8 @@ pub(crate) fn transcript(
 pub(crate) fn wire_algorithm(algorithm: Algorithm) -> i32 {
     match algorithm {
         Algorithm::Ed25519 => sqlite_remote_protocol::v1::SigAlg::Ed25519 as i32,
+        Algorithm::MlDsa87 => sqlite_remote_protocol::v1::SigAlg::MlDsa87 as i32,
+        Algorithm::MlDsa87EcdsaP384 => sqlite_remote_protocol::v1::SigAlg::MlDsa87EcdsaP384 as i32,
     }
 }
 
@@ -212,6 +228,34 @@ mod tests {
         ] {
             assert_ne!(base, other, "every parameter must change the transcript");
         }
+    }
+
+    #[test]
+    fn algorithm_separates_transcripts_and_subjects() {
+        // The same key bytes under two algorithms are two keys: their logins and their subjects differ.
+        let algorithms = [Algorithm::Ed25519, Algorithm::MlDsa87, Algorithm::MlDsa87EcdsaP384];
+        for (n, first) in algorithms.iter().enumerate() {
+            for second in &algorithms[n + 1..] {
+                assert_ne!(
+                    login_transcript("wss://a.test", b"n", b"i", *first, b"k"),
+                    login_transcript("wss://a.test", b"n", b"i", *second, b"k")
+                );
+                assert_ne!(subject_of(*first, b"k"), subject_of(*second, b"k"));
+            }
+        }
+    }
+
+    #[test]
+    fn algorithms_have_their_protocol_values() {
+        use sqlite_remote_protocol::v1::SigAlg;
+        assert_eq!(wire_algorithm(Algorithm::Ed25519), SigAlg::Ed25519 as i32);
+        assert_eq!(wire_algorithm(Algorithm::MlDsa87), SigAlg::MlDsa87 as i32);
+        assert_eq!(
+            wire_algorithm(Algorithm::MlDsa87EcdsaP384),
+            SigAlg::MlDsa87EcdsaP384 as i32
+        );
+        assert_eq!(SigAlg::MlDsa87 as i32, 2);
+        assert_eq!(SigAlg::MlDsa87EcdsaP384 as i32, 3);
     }
 
     #[test]
