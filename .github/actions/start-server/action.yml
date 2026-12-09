@@ -1,10 +1,10 @@
 name: Start page server
 description: >-
-  Installs sqlite-remote-server at the given commit, starts it in the background and sets the environment variable
+  Installs sqlite-remote-server at the given version, starts it in the background and sets the environment variable
   named in url-variable, by default SQLITE_REMOTE_TEST_URL, to its URL for the following steps.
 inputs:
   version:
-    description: Commit or version of github.com/SchwarzDigits/sqlite-remote-server.
+    description: Version of github.com/SchwarzDigits/sqlite-remote-server, a tag such as v0.6.0 or a commit.
     required: true
   store:
     description: memory or postgres.

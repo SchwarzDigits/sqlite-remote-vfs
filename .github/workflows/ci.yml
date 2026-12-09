@@ -15,10 +15,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Commit of github.com/SchwarzDigits/sqlite-remote-server that the tests run against. Raised deliberately, after
-  # the server's own CI passed. The server is private: the start-server action fetches it with the read-only token in
+  # Version of github.com/SchwarzDigits/sqlite-remote-server that the tests run against. Raised deliberately, after
+  # that version's own CI passed. The server is private: the start-server action fetches it with the read-only token in
   # the secret SQLITE_REMOTE_SERVER_READ_TOKEN.
-  SERVER_VERSION: cf0049c087285fb409d51d7f580e6ea6b9dc1b8c
+  SERVER_VERSION: v0.6.0
 
 # Every job starts that server with the start-server action, which sets SQLITE_REMOTE_TEST_URL. The tests that need a
 # server skip themselves without it. The native and browser jobs start a second one that admits only clients with an
