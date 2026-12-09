@@ -4,7 +4,7 @@ description: >-
   named in url-variable, by default SQLITE_REMOTE_TEST_URL, to its URL for the following steps.
 inputs:
   version:
-    description: Version of github.com/SchwarzDigits/sqlite-remote-server, a tag such as v0.6.0 or a commit.
+    description: Version of github.com/SchwarzDigits/sqlite-remote-server, a tag such as v0.7.0 or a commit.
     required: true
   store:
     description: memory or postgres.

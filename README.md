@@ -11,6 +11,9 @@ IndexedDB, without a server.
 
 Status: works and is tested, not yet in production use. Versions are 0.x: the protocol and the API can still change.
 
+A sqlite-remote-vfs and a sqlite-remote-server of the same minor version work together: 0.7.x with 0.7.x. A change that
+breaks this raises the minor version of both projects. Patch versions are each project's own.
+
 ## Features
 
 - **Durable commits.** At `SQLITE_FCNTL_SYNC` the VFS sends all blocks changed by the transaction to the server and
