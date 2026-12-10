@@ -1432,3 +1432,41 @@ fn wal_is_refused_also_in_exclusive_locking_mode() {
     let rows: i64 = conn.query_row("SELECT count(*) FROM t", [], |r| r.get(0)).unwrap();
     assert_eq!(rows, 2);
 }
+
+/// SQLite reads a table's newest rows backwards. Loading on demand, a fetch for a missing block also takes the missing
+/// blocks before it when those after it are already there, so reading the newest rows takes a few fetches, not one a
+/// page.
+#[test]
+fn newest_rows_on_demand_take_few_fetches() {
+    let Some(url) = server_url() else { return };
+    let subject = TestSigner::fresh();
+    let vfs = register(Config::server(&url, subject.clone()));
+    let conn = open(&vfs, "db", &KEY).expect("open");
+    conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, body BLOB); BEGIN;")
+        .expect("create");
+    // 3000 bytes a row: one row a 4 KB page.
+    for id in 1..=400i64 {
+        conn.execute("INSERT INTO t (id, body) VALUES (?1, randomblob(3000))", [id])
+            .expect("insert");
+    }
+    conn.execute_batch("COMMIT").expect("commit");
+    drop(conn);
+    drop(vfs);
+
+    let mut config = Config::server(&url, subject);
+    config.load = Load::OnDemand { blocks_per_fetch: 16 };
+    let vfs = register(config);
+    let conn = open(&vfs, "db", &KEY).expect("reopen");
+    let before = vfs.stats().fetches;
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM t ORDER BY id DESC LIMIT 50")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(ids, (351..=400).rev().collect::<Vec<i64>>());
+    let fetches = vfs.stats().fetches - before;
+    // 50 pages read backwards: at 16 blocks a fetch, four fetches and perhaps one for an interior page.
+    assert!(fetches <= 6, "{fetches} fetches for the newest 50 rows");
+}

@@ -265,7 +265,10 @@ impl Pages {
         }
     }
 
-    /// Ensures that block `index` is in memory. Loads the run of missing blocks starting at `index` from `source`.
+    /// Ensures that block `index` is in memory. Loads the run of missing blocks starting at `index` from `source`. If
+    /// that run ends before a full fetch, at a block in memory or at the end of the file, the fetch also takes the
+    /// missing blocks right before `index`: SQLite reads a table's newest rows backwards, and a run that only went
+    /// ahead would then fetch one block a round trip.
     fn ensure_loaded(&mut self, source: &mut dyn Source, index: u64, stats: &mut Stats) -> Result<(), Broken> {
         if self.blocks.contains_key(&index) || self.dirty.contains(&index) {
             self.touch(index);
@@ -277,15 +280,82 @@ impl Pages {
         }
         // Load only the run of missing blocks starting at `index`. Blocks in memory may be newer than the stored ones
         // and must not be overwritten.
-        let per_fetch = self.blocks_per_fetch.unwrap_or(REFILL_BLOCKS);
-        let count = (index..self.page_count)
-            .take(per_fetch as usize)
-            .take_while(|i| !self.blocks.contains_key(i) && !self.dirty.contains(i))
-            .count() as u64;
-        if count == 0 {
+        let per_fetch = self.blocks_per_fetch.unwrap_or(REFILL_BLOCKS) as usize;
+        let missing = |i: &u64| !self.blocks.contains_key(i) && !self.dirty.contains(i);
+        let ahead = (index..self.page_count).take(per_fetch).take_while(missing).count();
+        if ahead == 0 {
             return Ok(());
         }
+        let behind = (0..index).rev().take(per_fetch - ahead).take_while(missing).count();
+        let first = index - behind as u64;
+        let count = (behind + ahead) as u64;
         self.make_room(count, stats);
-        source.fill(self, index, count, stats)
+        source.fill(self, first, count, stats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A source that records each request and fills every block with its index.
+    struct Recorder(Vec<(u64, u64)>);
+
+    impl Source for Recorder {
+        fn fill(&mut self, pages: &mut Pages, first: u64, count: u64, _: &mut Stats) -> Result<(), Broken> {
+            self.0.push((first, count));
+            for index in first..first + count {
+                pages.keep(index, vec![index as u8; pages.page_size()]);
+            }
+            Ok(())
+        }
+    }
+
+    fn read(pages: &mut Pages, source: &mut Recorder, index: u64) -> Vec<u8> {
+        let mut buf = vec![0u8; pages.page_size()];
+        pages
+            .read(
+                source,
+                &mut buf,
+                index * pages.page_size() as u64,
+                &mut Stats::default(),
+            )
+            .unwrap();
+        buf
+    }
+
+    #[test]
+    fn a_forward_scan_fetches_runs_ahead() {
+        let mut pages = Pages::new(512, 100, Some(16), None);
+        let mut source = Recorder(Vec::new());
+        for index in 0..40 {
+            assert_eq!(read(&mut pages, &mut source, index)[0], index as u8);
+        }
+        assert_eq!(source.0, [(0, 16), (16, 16), (32, 16)]);
+    }
+
+    #[test]
+    fn a_backward_scan_fetches_runs_behind() {
+        // From the last block down, as SQLite reads a table's newest rows.
+        let mut pages = Pages::new(512, 100, Some(16), None);
+        let mut source = Recorder(Vec::new());
+        for index in (50..100).rev() {
+            assert_eq!(read(&mut pages, &mut source, index)[0], index as u8);
+        }
+        assert_eq!(source.0, [(84, 16), (68, 16), (52, 16), (36, 16)]);
+    }
+
+    #[test]
+    fn a_fetch_behind_leaves_blocks_in_memory_alone() {
+        let mut pages = Pages::new(512, 100, Some(16), None);
+        let mut source = Recorder(Vec::new());
+        let mut stats = Stats::default();
+        // Block 10 changed and not committed, block 3 read before.
+        pages.write(&mut source, &[0xee; 512], 10 * 512, &mut stats).unwrap();
+        pages.keep(3, vec![3; 512]);
+        assert_eq!(read(&mut pages, &mut source, 9)[0], 9);
+        // Ahead of 9 the run ends at block 10, behind it at block 3.
+        assert_eq!(source.0, [(4, 6)]);
+        assert_eq!(read(&mut pages, &mut source, 10), [0xee; 512]);
     }
 }
