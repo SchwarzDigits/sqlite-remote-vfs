@@ -15,10 +15,14 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Version of github.com/SchwarzDigits/sqlite-remote-server that the tests run against. Raised deliberately, after
-  # that version's own CI passed. The server is private: the start-server action fetches it with the read-only token in
-  # the secret SQLITE_REMOTE_SERVER_READ_TOKEN.
-  SERVER_VERSION: v0.7.0
+  # Version of github.com/SchwarzDigits/sqlite-remote-server that the tests run against, a tag or a commit. Raised
+  # deliberately, after that version's own CI passed. The server is private: the start-server action fetches it with
+  # the read-only token in the secret SQLITE_REMOTE_SERVER_READ_TOKEN.
+  SERVER_VERSION: 986d7049a42d52ba14746772d99c9820eba4f6dd
+  # The server refuses Ed25519 logins and EdDSA tokens by default. Most tests log in with Ed25519 and the token tests
+  # sign with EdDSA, so their servers admit them. The server for registered keys keeps the defaults: registered.rs
+  # logs in with composite keys.
+  LOGIN_ALGORITHMS: SIG_ALG_ED25519,SIG_ALG_ML_DSA_87,SIG_ALG_ML_DSA_87_ECDSA_P384
 
 # Every job starts that server with the start-server action, which sets SQLITE_REMOTE_TEST_URL. The tests that need a
 # server skip themselves without it. The native and browser jobs start a second one that admits only clients with an
@@ -43,15 +47,18 @@ jobs:
         with:
           version: ${{ env.SERVER_VERSION }}
           server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
+          login-algorithms: ${{ env.LOGIN_ALGORITHMS }}
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
           server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
+          login-algorithms: ${{ env.LOGIN_ALGORITHMS }}
           port: "18091"
           url-variable: SQLITE_REMOTE_TEST_GATED_URL
           token-jwks-file: crates/sqlite-remote-vfs/tests/data/token-jwks.json
           token-issuer: sqlite-remote-vfs-tests
           token-leeway: 1s
+          token-algorithms: EdDSA
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -96,6 +103,7 @@ jobs:
         with:
           version: ${{ env.SERVER_VERSION }}
           server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
+          login-algorithms: ${{ env.LOGIN_ALGORITHMS }}
           store: postgres
           database-url: postgres://vfs:vfs@127.0.0.1:5432/vfs?sslmode=disable
       # A server that admits registered keys alone, with its administration listener, for registered.rs.
@@ -136,6 +144,7 @@ jobs:
         with:
           version: ${{ env.SERVER_VERSION }}
           server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
+          login-algorithms: ${{ env.LOGIN_ALGORITHMS }}
       # The tests load the extension from target/debug.
       - name: Build the extension
         run: cargo build -p sqlite-remote-vfs-ext
@@ -173,6 +182,7 @@ jobs:
         with:
           version: ${{ env.SERVER_VERSION }}
           server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
+          login-algorithms: ${{ env.LOGIN_ALGORITHMS }}
       - name: Format
         run: cargo fmt --check
       - name: Clippy
@@ -202,15 +212,18 @@ jobs:
         with:
           version: ${{ env.SERVER_VERSION }}
           server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
+          login-algorithms: ${{ env.LOGIN_ALGORITHMS }}
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
           server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
+          login-algorithms: ${{ env.LOGIN_ALGORITHMS }}
           port: "18091"
           url-variable: SQLITE_REMOTE_TEST_GATED_URL
           token-jwks-file: crates/sqlite-remote-vfs/tests/data/token-jwks.json
           token-issuer: sqlite-remote-vfs-tests
           token-leeway: 1s
+          token-algorithms: EdDSA
       # Relay in front of the first server, which heal.rs stops and resumes through the control port.
       - name: Start relay
         run: |
@@ -277,15 +290,18 @@ jobs:
         with:
           version: ${{ env.SERVER_VERSION }}
           server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
+          login-algorithms: ${{ env.LOGIN_ALGORITHMS }}
       - uses: ./.github/actions/start-server
         with:
           version: ${{ env.SERVER_VERSION }}
           server-read-token: ${{ secrets.SQLITE_REMOTE_SERVER_READ_TOKEN }}
+          login-algorithms: ${{ env.LOGIN_ALGORITHMS }}
           port: "18091"
           url-variable: SQLITE_REMOTE_TEST_GATED_URL
           token-jwks-file: crates/sqlite-remote-vfs/tests/data/token-jwks.json
           token-issuer: sqlite-remote-vfs-tests
           token-leeway: 1s
+          token-algorithms: EdDSA
       # Relay in front of the first server, which heal.rs stops and resumes through the control port.
       - name: Start relay
         run: |
