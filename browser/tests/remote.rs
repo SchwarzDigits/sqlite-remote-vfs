@@ -139,3 +139,44 @@ async fn wal_is_refused_also_in_exclusive_locking_mode() {
     let conn = open(&reader, "db").expect("reopen");
     assert_eq!(count(&conn), 2);
 }
+
+/// SQLite reads a table's newest rows backwards. Loading on demand, a fetch for a missing block also takes the missing
+/// blocks before it when those after it are already there, so reading the newest rows takes a few fetches, not one a
+/// page.
+#[wasm_bindgen_test]
+async fn newest_rows_on_demand_take_few_fetches() {
+    let Some(url) = SERVER else { return };
+    let subject = common::key();
+    let vfs = register(url, &subject).await;
+    let conn = open(&vfs, "db").expect("open the database");
+    conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, body BLOB); BEGIN;")
+        .expect("create");
+    for id in 1..=400i64 {
+        conn.execute("INSERT INTO t (id, body) VALUES (?1, randomblob(3000))", [id])
+            .expect("insert");
+    }
+    conn.execute_batch("COMMIT").expect("commit");
+    drop(conn);
+    drop(vfs);
+
+    let mut config = Config::server(url, subject.clone());
+    config.takeover = true;
+    config.load = Load::OnDemand { blocks_per_fetch: 16 };
+    let vfs = RemoteVfs::register_async(&unique("vfs"), config)
+        .await
+        .expect("register the VFS");
+    let conn = open(&vfs, "db").expect("reopen the database");
+    let before = vfs.stats().fetches;
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM t ORDER BY id DESC LIMIT 50")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(ids, (351..=400).rev().collect::<Vec<i64>>());
+    let fetches = vfs.stats().fetches - before;
+    // This build's pages are 8 KB, two blocks each: 50 rows of 3000 bytes are 25 pages, 50 blocks. At 16 blocks a
+    // fetch, four fetches and perhaps one for an interior page.
+    assert!(fetches <= 6, "{fetches} fetches for the newest 50 rows");
+}
