@@ -27,6 +27,16 @@ inputs:
   token-leeway:
     description: Allowance for clock differences when checking access tokens, e.g. 1s.
     default: ""
+  token-algorithms:
+    description: >-
+      Comma-separated token signature algorithms the server accepts, e.g. EdDSA. Empty: the server's default, ES384
+      since the server that refuses 256-bit curves by default. Older servers ignore it.
+    default: ""
+  login-algorithms:
+    description: >-
+      Comma-separated login algorithms the server admits, by their sig_alg names. Empty: the server's default, the
+      composite and ML-DSA-87 since the server that refuses 256-bit curves by default. Older servers ignore it.
+    default: ""
   server-read-token:
     description: >-
       A token that may read SchwarzDigits/sqlite-remote-server, which is private. The workflow passes its secret; a
@@ -60,6 +70,8 @@ runs:
         TOKEN_JWKS_FILE: ${{ inputs.token-jwks-file }}
         TOKEN_ISSUER: ${{ inputs.token-issuer }}
         TOKEN_LEEWAY: ${{ inputs.token-leeway }}
+        TOKEN_ALGORITHMS: ${{ inputs.token-algorithms }}
+        LOGIN_ALGORITHMS: ${{ inputs.login-algorithms }}
         REQUIRE_REGISTERED_KEY: ${{ inputs.require-registered-key }}
         ADMIN_PORT: ${{ inputs.admin-port }}
         SERVER_READ_TOKEN: ${{ inputs.server-read-token }}
@@ -85,12 +97,12 @@ runs:
         jwks=""
         if [ -n "$TOKEN_JWKS_FILE" ]; then jwks="$GITHUB_WORKSPACE/$TOKEN_JWKS_FILE"; fi
         # The administration listener's certificates, made for this run alone: a CA, the listener's certificate for
-        # 127.0.0.1 and the admitted client's certificate.
+        # 127.0.0.1 and the admitted client's certificate. All on P-384: the server refuses keys on 256-bit curves.
         tls="$RUNNER_TEMP/sqlite-remote-server-admin-$PORT"
         admin_cert="" admin_key="" admin_ca="" admin_client=""
         if [ -n "$ADMIN_PORT" ]; then
           mkdir -p "$tls"
-          new_key() { openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$tls/$1.key" \
+          new_key() { openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -keyout "$tls/$1.key" \
             -subj "/CN=$2" "${@:3}"; }
           new_key ca test-ca -x509 -days 1 -out "$tls/ca.crt"
           for party in server client; do
@@ -109,6 +121,7 @@ runs:
           SQLITE_REMOTE_DATABASE_URL="$DATABASE_URL" SQLITE_REMOTE_ALLOWED_ORIGINS='127.0.0.1:*,localhost:*' \
           SQLITE_REMOTE_TOKEN_JWKS_FILE="$jwks" SQLITE_REMOTE_TOKEN_ISSUER="$TOKEN_ISSUER" \
           SQLITE_REMOTE_TOKEN_LEEWAY="$TOKEN_LEEWAY" SQLITE_REMOTE_REQUIRE_REGISTERED_KEY="$REQUIRE_REGISTERED_KEY" \
+          SQLITE_REMOTE_TOKEN_ALGORITHMS="$TOKEN_ALGORITHMS" SQLITE_REMOTE_LOGIN_ALGORITHMS="$LOGIN_ALGORITHMS" \
           SQLITE_REMOTE_ADMIN_PORT="$ADMIN_PORT" SQLITE_REMOTE_ADMIN_TLS_CERT_FILE="$admin_cert" \
           SQLITE_REMOTE_ADMIN_TLS_KEY_FILE="$admin_key" SQLITE_REMOTE_ADMIN_CLIENT_CA_FILE="$admin_ca" \
           SQLITE_REMOTE_ADMIN_CLIENT_NAME="$admin_client" \
@@ -144,6 +157,8 @@ runs:
         TOKEN_JWKS_FILE: ${{ inputs.token-jwks-file }}
         TOKEN_ISSUER: ${{ inputs.token-issuer }}
         TOKEN_LEEWAY: ${{ inputs.token-leeway }}
+        TOKEN_ALGORITHMS: ${{ inputs.token-algorithms }}
+        LOGIN_ALGORITHMS: ${{ inputs.login-algorithms }}
         ADMIN_PORT: ${{ inputs.admin-port }}
         SERVER_READ_TOKEN: ${{ inputs.server-read-token }}
       run: |
@@ -186,6 +201,8 @@ runs:
           "set SQLITE_REMOTE_TOKEN_JWKS_FILE=$jwks"
           "set SQLITE_REMOTE_TOKEN_ISSUER=$env:TOKEN_ISSUER"
           "set SQLITE_REMOTE_TOKEN_LEEWAY=$env:TOKEN_LEEWAY"
+          "set SQLITE_REMOTE_TOKEN_ALGORITHMS=$env:TOKEN_ALGORITHMS"
+          "set SQLITE_REMOTE_LOGIN_ALGORITHMS=$env:LOGIN_ALGORITHMS"
           "`"$exe`" > `"$log`" 2> `"$errors`""
         ) | Set-Content -Path $script -Encoding ascii
         # A process started from this step, also with Start-Process, was gone in the next step. A process that WMI

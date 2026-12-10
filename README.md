@@ -443,6 +443,11 @@ SQLITE_REMOTE_TEST_URL=ws://localhost:8080/v1/ws \
 - A test whose variables are not set is skipped.
 - The server's `SQLITE_REMOTE_SERVER_ID` must equal the URL the tests use.
 - The tests log in with random keys, so they can share one server.
+- Servers since sqlite-remote-server#25 refuse Ed25519 logins and EdDSA tokens by default. Most tests log in with
+  Ed25519, so their server needs
+  `SQLITE_REMOTE_LOGIN_ALGORITHMS=SIG_ALG_ED25519,SIG_ALG_ML_DSA_87,SIG_ALG_ML_DSA_87_ECDSA_P384`; the server for
+  `token.rs` also needs `SQLITE_REMOTE_TOKEN_ALGORITHMS=EdDSA`. `registered.rs` logs in with composite keys and works
+  with the defaults; its administration listener needs certificates on P-384 or P-521.
 - The module comment of `token.rs` shows the command that starts its server.
 
 **The other workspaces.** One build links exactly one SQLite, so the tests with other SQLite builds are separate
