@@ -44,8 +44,10 @@ flowchart LR
 
 The server stores the main database file as numbered blocks of the page size, plus a version number per database
 that increases with every commit. Journals and temporary files stay in the client's memory. WAL mode is not
-available, because the VFS provides no shared memory. The client follows the page size and page count the server
-reports only within SQLite's limits; other values fail the open instead of sizing anything.
+available, because the server keeps the main database file only: the VFS answers `PRAGMA journal_mode = WAL` with the
+current journal mode, also in exclusive locking mode, where SQLite would need no shared memory for WAL. The client
+follows the page size and page count the server reports only within SQLite's limits; other values fail the open
+instead of sizing anything.
 
 At `SQLITE_FCNTL_SYNC` the VFS sends all blocks changed by the transaction to the server and waits for the
 acknowledgement. The server applies a commit atomically.

@@ -112,3 +112,30 @@ async fn each_insert_is_one_commit() {
     // millisecond, so this needs a clock with sub-millisecond resolution.
     assert!(stats.commit_time > before.commit_time, "commit time must be measured");
 }
+
+/// WAL never takes effect, also in exclusive locking mode, where SQLite needs no shared memory for it: the commits
+/// would stay in a WAL file in memory, and the header written on the switch would leave a database that no other
+/// connection opens. A request for WAL answers the current mode, as SQLite does where WAL is not available.
+#[wasm_bindgen_test]
+async fn wal_is_refused_also_in_exclusive_locking_mode() {
+    let Some(url) = SERVER else { return };
+    let subject = common::key();
+
+    let vfs = register(url, &subject).await;
+    let conn = open(&vfs, "db").expect("open the database");
+    let locking: String = conn
+        .query_row("PRAGMA locking_mode = EXCLUSIVE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(locking, "exclusive");
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0)).unwrap();
+    assert_eq!(mode, "memory", "the mode set by open() stays");
+    conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2);")
+        .expect("write");
+    assert_eq!(vfs.stats().commits, 3, "every transaction is committed to the server");
+
+    // A crash: no close. The next VFS opens what the server has.
+    std::mem::forget(conn);
+    let reader = register(url, &subject).await;
+    let conn = open(&reader, "db").expect("reopen");
+    assert_eq!(count(&conn), 2);
+}

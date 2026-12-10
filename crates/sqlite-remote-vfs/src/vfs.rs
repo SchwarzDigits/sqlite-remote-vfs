@@ -7,12 +7,14 @@
 #![allow(non_snake_case)] // SQLite's callback names
 
 use std::collections::BTreeMap;
-use std::ffi::{c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use rsqlite_vfs::ffi::{SQLITE_FCNTL_SYNC, SQLITE_IOERR_FSYNC, SQLITE_NOTFOUND, SQLITE_OK, sqlite3_file};
+use rsqlite_vfs::ffi::{
+    SQLITE_FCNTL_PRAGMA, SQLITE_FCNTL_SYNC, SQLITE_IOERR_FSYNC, SQLITE_NOTFOUND, SQLITE_OK, sqlite3_file,
+};
 use rsqlite_vfs::{
     AccessMode, FileKind, LockLevel, MemChunksFile, OpenOptions as FileOptions, OpenRequest, OpenedFile, OsCallback,
     SQLiteIoMethods, SQLiteVfs, SQLiteVfsFile, SyncOptions, VfsError, VfsErrorCode, VfsFile, VfsResult, VfsStore,
@@ -125,6 +127,8 @@ pub(crate) enum RemoteFile {
 pub(crate) struct MainFile {
     inner: Arc<Inner>,
     db: Db,
+    /// The journal mode last asked for, other than WAL. See [`journal_mode`].
+    journal_mode: String,
 }
 
 /// An open main database. `Db::Server` exists only on a VFS with a server.
@@ -360,6 +364,7 @@ impl VfsStore for Store {
                 file: RemoteFile::Main(Box::new(MainFile {
                     inner: Arc::clone(data),
                     db,
+                    journal_mode: "delete".into(),
                 })),
                 access: options.access(),
             });
@@ -443,10 +448,10 @@ pub(crate) struct Io;
 impl SQLiteIoMethods for Io {
     type Store = Store;
 
-    /// Commits on `SQLITE_FCNTL_SYNC`. Returns `SQLITE_NOTFOUND` for all other operations, so that SQLite uses its
-    /// defaults.
-    unsafe extern "C" fn xFileControl(pFile: *mut sqlite3_file, op: c_int, _pArg: *mut c_void) -> c_int {
-        if op != SQLITE_FCNTL_SYNC {
+    /// Commits on `SQLITE_FCNTL_SYNC` and answers `PRAGMA journal_mode` (see [`journal_mode`]). Returns
+    /// `SQLITE_NOTFOUND` for all other operations, so that SQLite uses its defaults.
+    unsafe extern "C" fn xFileControl(pFile: *mut sqlite3_file, op: c_int, pArg: *mut c_void) -> c_int {
+        if op != SQLITE_FCNTL_SYNC && op != SQLITE_FCNTL_PRAGMA {
             return SQLITE_NOTFOUND;
         }
         // SAFETY: SQLite passes a file opened by `xOpen`, whose handle is a `RemoteFile`.
@@ -454,6 +459,10 @@ impl SQLiteIoMethods for Io {
         let RemoteFile::Main(main) = file else {
             return SQLITE_NOTFOUND;
         };
+        if op == SQLITE_FCNTL_PRAGMA {
+            // SAFETY: for SQLITE_FCNTL_PRAGMA, SQLite passes an array of three C strings.
+            return unsafe { journal_mode(main, pArg.cast::<*mut c_char>()) };
+        }
         match main.commit() {
             Ok(()) => SQLITE_OK,
             Err(Broken::Full(_)) => rsqlite_vfs::ffi::SQLITE_FULL,
@@ -461,6 +470,51 @@ impl SQLiteIoMethods for Io {
             Err(_) => SQLITE_IOERR_FSYNC,
         }
     }
+}
+
+unsafe extern "C" {
+    /// SQLite's allocator, for strings SQLite frees. The loadable extension forwards it through the API table.
+    fn sqlite3_malloc(n: c_int) -> *mut c_void;
+}
+
+/// Keeps `PRAGMA journal_mode = WAL` from taking effect. The server keeps the main database file only, so in WAL mode
+/// the commits would stay in the WAL file in memory and never reach the server, and the header SQLite writes on the
+/// switch would make the database unopenable without the WAL. SQLite refuses WAL by itself where the VFS has no shared
+/// memory, but not in exclusive locking mode, which needs none.
+///
+/// A request for WAL is answered as SQLite answers it where WAL is not available: with the current mode, which stays.
+/// The current mode is the one last asked for, or `delete`; a request SQLite then refused leaves a wrong name here,
+/// which only a later request for WAL answers with. All other pragmas go to SQLite.
+///
+/// # Safety
+///
+/// `args` points to SQLite's array of three C strings for `SQLITE_FCNTL_PRAGMA`.
+unsafe fn journal_mode(main: &mut MainFile, args: *mut *mut c_char) -> c_int {
+    // SAFETY: the caller's contract; the name is never null, the argument is null without `= value`.
+    let (name, value) = unsafe { (*args.add(1), *args.add(2)) };
+    // SAFETY: SQLite's strings are NUL-terminated.
+    let name = unsafe { CStr::from_ptr(name) };
+    if value.is_null() || !name.to_bytes().eq_ignore_ascii_case(b"journal_mode") {
+        return SQLITE_NOTFOUND;
+    }
+    // SAFETY: as above.
+    let value = unsafe { CStr::from_ptr(value) }.to_string_lossy().to_ascii_lowercase();
+    if value != "wal" {
+        main.journal_mode = value;
+        return SQLITE_NOTFOUND;
+    }
+    let answer = std::ffi::CString::new(main.journal_mode.as_str()).unwrap_or_default();
+    let bytes = answer.as_bytes_with_nul();
+    // SAFETY: SQLite frees the answer with sqlite3_free, so it is allocated with sqlite3_malloc.
+    unsafe {
+        let out = sqlite3_malloc(bytes.len() as c_int).cast::<u8>();
+        if out.is_null() {
+            return rsqlite_vfs::ffi::SQLITE_NOMEM;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len());
+        *args = out.cast::<c_char>();
+    }
+    SQLITE_OK
 }
 
 // -------------------------------------------------------------------------------------------------------------------

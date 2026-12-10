@@ -3,7 +3,7 @@
 //! Load it with `sqlite3_load_extension()` or `load_extension()` in SQL, then register a VFS with
 //! `sqlite_remote_vfs_register()` from the same library, declared in `sqlite_remote_vfs.h`.
 //!
-//! The extension contains no SQLite. The VFS calls six SQLite functions. This library defines them itself and
+//! The extension contains no SQLite. The VFS calls seven SQLite functions. This library defines them itself and
 //! forwards each call through the API table that SQLite passes to the entry point. So the VFS always uses the SQLite
 //! that loaded the extension: plain SQLite, SQLite3 Multiple Ciphers, SQLCipher or any other build.
 
@@ -149,8 +149,20 @@ pub unsafe extern "C" fn sqlite3_sqliteremotevfsext_init(
     SQLITE_OK_LOAD_PERMANENTLY
 }
 
-// The six SQLite functions the VFS calls, forwarded through the API table. Before the entry point has run they
+// The seven SQLite functions the VFS calls, forwarded through the API table. Before the entry point has run they
 // return NULL, SQLITE_MISUSE or the default value.
+
+/// # Safety
+/// As `sqlite3_malloc`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sqlite3_malloc(n: c_int) -> *mut c_void {
+    // SAFETY: entry MALLOC is `void *(*)(int)`.
+    match unsafe { function::<unsafe extern "C" fn(c_int) -> *mut c_void>(MALLOC) } {
+        // SAFETY: forwarded unchanged.
+        Some(malloc) => unsafe { malloc(n) },
+        None => std::ptr::null_mut(),
+    }
+}
 
 /// # Safety
 /// As `sqlite3_vfs_find`.

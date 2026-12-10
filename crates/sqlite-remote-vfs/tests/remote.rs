@@ -1394,3 +1394,41 @@ fn usage_counts_the_databases_of_the_key() {
         "logical bytes: page count times page size, and no bound without registered keys"
     );
 }
+
+/// WAL never takes effect, also in exclusive locking mode, where SQLite needs no shared memory for it: the commits
+/// would stay in a WAL file in memory, and the header written on the switch would leave a database that no other
+/// connection opens. A request for WAL answers the current mode, as SQLite does where WAL is not available.
+#[test]
+fn wal_is_refused_also_in_exclusive_locking_mode() {
+    let Some(url) = server_url() else { return };
+    let signer = TestSigner::fresh();
+    let make = || {
+        let mut config = Config::server(url.clone(), Arc::clone(&signer));
+        config.takeover = true;
+        register(config)
+    };
+    let vfs = make();
+    let conn = open(&vfs, "db", &KEY).unwrap();
+    let locking: String = conn
+        .query_row("PRAGMA locking_mode = EXCLUSIVE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(locking, "exclusive");
+    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0)).unwrap();
+    assert_eq!(mode, "memory", "the mode set by open() stays");
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode = DELETE", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode, "delete");
+    let mode: String = conn.query_row("PRAGMA journal_mode = wal", [], |r| r.get(0)).unwrap();
+    assert_eq!(mode, "delete");
+    conn.execute_batch("CREATE TABLE t (x); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2);")
+        .unwrap();
+    assert_eq!(vfs.stats().commits, 3, "every transaction is committed to the server");
+
+    // A crash: no close. The next process opens what the server has.
+    std::mem::forget(conn);
+    let other = make();
+    let conn = open(&other, "db", &KEY).unwrap();
+    let rows: i64 = conn.query_row("SELECT count(*) FROM t", [], |r| r.get(0)).unwrap();
+    assert_eq!(rows, 2);
+}
