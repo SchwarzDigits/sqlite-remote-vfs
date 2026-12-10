@@ -172,12 +172,18 @@ its own subject. The VFS holds no key material.
 The signature is not bound to the connection, so a server the client connects to could relay another server's
 challenge. Use a separate key for each server.
 
+The VFS does not wait for the server's answer to the signature: the first request after a login, usually the open or
+the resumption of a database after a reconnect, goes out right behind it. That saves a round trip at each login. The
+server reads the frames of a connection in order, so it answers the request after the login, and closes the
+connection if the login fails. A refused key or signature is therefore reported by that first request, not by
+`RemoteVfs::register`. Until the answer is read, the VFS pings every second.
+
 ### Registered keys, bound and usage
 
-A server may admit only keys that its operator registered. It refuses an unregistered key as it refuses a rejected
-access token: the registration fails with `Error::is_access_denied()`, and an open with `SQLITE_AUTH`. A registration
-may bound the bytes the key's databases hold; a commit beyond the bound fails with `SQLITE_FULL`, and `failure()`
-returns `Full`.
+A server may admit only keys that its operator registered. It refuses an unregistered key at the login, after the
+signature: the first open fails with `SQLITE_AUTH`, and any other first request with `Error::is_access_denied()`. A
+registration may bound the bytes the key's databases hold; a commit beyond the bound fails with `SQLITE_FULL`, and
+`failure()` returns `Full`.
 
 `RemoteVfs::usage()` asks the server for the bound of this VFS's key, `None` without one, and the bytes its databases
 hold now, also those another instance wrote. Both are logical bytes, as the client wrote them: a database counts its

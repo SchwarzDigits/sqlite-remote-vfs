@@ -781,6 +781,8 @@ fn open_on_server(data: &AppData, server: &ServerBackend, name: &str, create: bo
     };
     match Database::open(&mut client, name, options, &mut lock(&data.stats)) {
         Ok(db) => Ok(db),
+        // The answer to the login comes with the open's: see `Client::say_hello`.
+        Err(err) if err.is_access_denied() => Err(io_error(VfsErrorCode::Auth, err.to_string())),
         Err(err) if err.is_lease_held() => Err(io_error(VfsErrorCode::Busy, err.to_string())),
         Err(err) if err.is_slot_taken() => Err(io_error(VfsErrorCode::Permission, err.to_string())),
         Err(err) if err.is_not_found() => Err(io_error(VfsErrorCode::CantOpen, err.to_string())),

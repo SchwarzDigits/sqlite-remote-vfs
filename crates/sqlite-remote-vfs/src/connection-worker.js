@@ -12,7 +12,7 @@
 // needs that event loop. Browsers without Atomics.waitAsync (e.g. Firefox 140 ESR) poll the slot every millisecond.
 //
 // While the connection is idle, this worker sends Ping frames, so that the server keeps the connection open and renews
-// the leases. It starts once the SQLite worker has logged in and written the ping interval to the PING_MS slot. The
+// the leases. It starts once the SQLite worker has sent its login and written a ping interval to the PING_MS slot. The
 // answers to these pings are dropped here. Frames the server sends unprompted (request id 0, such as LeaseRevoked) are
 // queued like answers and also posted to the SQLite worker at once, so that it learns of a takeover without making a
 // request. The SQLite worker only receives the message; it never posts one to this worker.
@@ -30,7 +30,7 @@ const REQUEST = 4; // set to 1 by the SQLite worker when a request is ready; cle
 const OP = 5; // requested operation (OP_*)
 const REQUEST_LENGTH = 6; // number of request bytes in the request region
 const REACHABLE = 7; // set to 1 when a background connection after OP_PROBE succeeded
-const PING_MS = 8; // ping interval of the logged-in connection in milliseconds; 0 until the SQLite worker logged in
+const PING_MS = 8; // ping interval of the connection in milliseconds; 0 until the SQLite worker sent its login
 
 const STATE_OPEN = 1;
 const STATE_FAILED = 2;
@@ -160,7 +160,7 @@ function fail(message) {
 function connect() {
   queued = [];
   failure = null;
-  // No pings before the SQLite worker has logged in on the new connection: the server expects Hello first.
+  // No pings before the SQLite worker has sent its login on the new connection: the server expects Hello first.
   Atomics.store(control, PING_MS, 0);
   Atomics.store(control, STATE, 0);
   try {

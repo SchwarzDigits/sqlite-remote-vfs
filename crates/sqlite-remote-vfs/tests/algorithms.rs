@@ -6,7 +6,7 @@ mod pq_keys;
 use std::sync::Arc;
 
 use pq_keys::{CompositeKey, MlDsaKey};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use sqlite_remote_vfs::{Config, RemoteVfs, Server, Signer, Store};
 
 fn server_url() -> Option<String> {
@@ -68,7 +68,13 @@ fn a_signature_under_another_context_is_refused() {
         CompositeKey::under(b""),
         CompositeKey::under(b"another context"),
     ] {
-        let err = register(&url, &signer).err().expect("the login fails");
-        assert!(!err.is_access_denied(), "{err}");
+        // The registration does not wait for the answer to the signature: the first open reports it.
+        let vfs = register(&url, &signer).expect("the registration sends the login");
+        let err = open(&vfs).expect_err("the login fails");
+        assert_ne!(
+            err.sqlite_error_code(),
+            Some(ErrorCode::AuthorizationForStatementDenied),
+            "{err}"
+        );
     }
 }

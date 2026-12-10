@@ -423,10 +423,14 @@ pub struct RemoteVfs {
 impl RemoteVfs {
     /// Connects to the page server, logs in, and registers the VFS with SQLite under `name`.
     ///
+    /// The VFS does not wait for the server's answer to the login's signature. The first request, usually the open,
+    /// goes out right behind it, which saves a round trip.
+    ///
     /// # Errors
     ///
-    /// Fails if `name` is not a valid VFS name, if the server cannot be reached, or if it rejects the login, e.g. the
-    /// access token ([`Error::is_access_denied`]).
+    /// Fails if `name` is not a valid VFS name, if the server cannot be reached, or if it rejects the access token
+    /// ([`Error::is_access_denied`]). If the server refuses the key, e.g. because it admits registered keys alone, or
+    /// the signature, the first request fails instead: an open with `SQLITE_AUTH` for a refused key.
     pub fn register(name: &str, config: Config) -> Result<Self, Error> {
         check_name(name)?;
         let settings = match &config.store {
@@ -439,7 +443,8 @@ impl RemoteVfs {
         Self::finish(name, config, server_backend(settings, client, None))
     }
 
-    /// Browser variant of `register`. Starts the connection worker. With a server, also connects and logs in.
+    /// Browser variant of `register`. Starts the connection worker. With a server, also connects and logs in, as
+    /// `register` does.
     ///
     /// Starting a worker needs a running event loop. Call this before opening a database: while SQLite runs, the
     /// SQLite worker is blocked and cannot start a worker.
