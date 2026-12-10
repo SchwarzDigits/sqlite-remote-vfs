@@ -78,7 +78,8 @@ typedef struct sqlite_remote_vfs_config {
 
 /*
  * Connects to the server, logs in and registers the VFS with SQLite under `name`. The VFS stays registered for the
- * life of the process.
+ * life of the process. It does not wait for the server's answer to the login's signature: a key or signature the
+ * server refuses fails the first open instead, a refused key with SQLITE_AUTH.
  *
  * Returns 0 on success. On failure returns a nonzero SQLite result code and, if `error` is not NULL, sets `*error` to
  * a message that the caller releases with sqlite_remote_vfs_free().

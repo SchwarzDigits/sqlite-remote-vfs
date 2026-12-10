@@ -17,6 +17,8 @@ pub(crate) const PROTOCOL_VERSION: u32 = 1;
 /// The client reconnects with a new access token this long before the old one expires, or after half its lifetime
 /// if that is shorter.
 const TOKEN_RENEWAL_MARGIN: Duration = Duration::from_secs(30);
+/// Ping interval from sending a login until its answer is read, when the server's interval is not known yet.
+const LOGIN_PING_INTERVAL: Duration = Duration::from_secs(1);
 
 // `url` and `timeout` are only used for dialling. In a browser the connection worker dials, and the client reaches it
 // through the bridge.
@@ -122,6 +124,8 @@ pub(crate) struct Client {
     /// Number of logins so far. A database opened on an earlier login must be opened again on the current
     /// connection: the server keeps open databases per connection.
     logins: u64,
+    /// Request id of the login's `Proof` while its answer is unread. See `say_hello`.
+    login_pending: Option<u64>,
     /// Time from which the connection counts as broken, so that the next request reconnects with a new access token
     /// before the server closes the connection. `None` without a token.
     token_renewal: Option<Moment>,
@@ -130,7 +134,7 @@ pub(crate) struct Client {
 }
 
 impl Client {
-    /// Connects to the server and logs in.
+    /// Connects to the server and logs in. The answer to the login is read with the first request: see `say_hello`.
     pub fn connect(config: ClientConfig) -> Result<Self, ClientError> {
         let config_trace = config.trace_fetches.then(Vec::new);
         let mut client = Client {
@@ -146,6 +150,7 @@ impl Client {
             revoked: HashMap::new(),
             unreported: Vec::new(),
             logins: 0,
+            login_pending: None,
             token_renewal: None,
             trace: config_trace,
         };
@@ -153,8 +158,8 @@ impl Client {
         Ok(client)
     }
 
-    /// Logs in over a transport that was opened elsewhere. In a browser the transport must be created before SQLite
-    /// blocks, so the client cannot dial it itself.
+    /// Logs in over a transport that was opened elsewhere, as `connect` does. In a browser the transport must be
+    /// created before SQLite blocks, so the client cannot dial it itself.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn with_transport(transport: Box<dyn Transport>, config: ClientConfig) -> Result<Self, ClientError> {
         let trace = config.trace_fetches.then(Vec::new);
@@ -171,6 +176,7 @@ impl Client {
             revoked: HashMap::new(),
             unreported: Vec::new(),
             logins: 0,
+            login_pending: None,
             token_renewal: None,
             trace,
         };
@@ -274,8 +280,16 @@ impl Client {
         }
     }
 
-    /// Logs in on a new connection: sends `Hello`, signs the challenge, and stores the limits from `HelloOk`.
+    /// Logs in on a new connection: sends `Hello`, signs the challenge and sends the `Proof`. Does not wait for the
+    /// answer to the `Proof`: the next request goes out right behind it, and `finish_login` reads the answer before
+    /// the request's. The server reads the frames of a connection in order, so it answers the request after the
+    /// login, and closes the connection without answering it if the login fails. That saves a round trip on each
+    /// login.
+    ///
+    /// The server checks the access token on `Hello`, so a rejected token is still returned here. A key the server
+    /// does not admit, or a signature it does not accept, is returned by the next request.
     fn say_hello(&mut self) -> Result<(), ClientError> {
+        self.login_pending = None;
         let signer = std::sync::Arc::clone(&self.config.signer);
         let public_key = signer.public_key();
         let access_token = match &self.config.token {
@@ -306,11 +320,37 @@ impl Client {
             signer.algorithm(),
             &public_key,
         );
-        let answer = self.call(client_frame::Body::Proof(pb::Proof {
+        let proof = self.send(client_frame::Body::Proof(pb::Proof {
             signature: signer.sign(&signed),
         }))?;
+        self.login_pending = Some(proof);
+        // Counted now, so that a database opened on the old connection is resumed before its next request.
+        self.logins += 1;
+        // Until the answer is read, the server's ping interval and token lifetime are unknown. A short interval keeps
+        // the connection open also if the first request comes late and the server pings often.
+        self.token_renewal = None;
+        self.limits.ping_interval = LOGIN_PING_INTERVAL;
+        if let Some(socket) = &mut self.socket {
+            socket.logged_in(LOGIN_PING_INTERVAL);
+        }
+        Ok(())
+    }
+
+    /// Reads the answer to the login's `Proof` if it is still unread, and stores the limits from `HelloOk`. A failed
+    /// login breaks the connection: the server closes it.
+    fn finish_login(&mut self) -> Result<(), ClientError> {
+        let Some(proof) = self.login_pending else {
+            return Ok(());
+        };
+        let answer = loop {
+            let frame = self.receive()?;
+            if frame.request_id == proof {
+                break frame.body;
+            }
+        };
+        self.login_pending = None;
         match answer {
-            server_frame::Body::HelloOk(ok) => {
+            Some(server_frame::Body::HelloOk(ok)) => {
                 self.limits = Limits {
                     max_frame_bytes: ok.max_frame_bytes,
                     ping_interval: Duration::from_millis(ok.ping_interval_ms.into()),
@@ -321,16 +361,23 @@ impl Client {
                 if let Some(socket) = &mut self.socket {
                     socket.logged_in(self.limits.ping_interval);
                 }
-                self.logins += 1;
                 Ok(())
             }
-            other => Err(ClientError::Protocol(format!("expected HelloOk, got {other:?}"))),
+            Some(server_frame::Body::Error(e)) => {
+                self.connected = false;
+                Err(ClientError::Server(e))
+            }
+            other => {
+                self.connected = false;
+                Err(ClientError::Protocol(format!("expected HelloOk, got {other:?}")))
+            }
         }
     }
 
     /// Sends one request and returns the response to it.
     pub fn call(&mut self, body: client_frame::Body) -> Result<server_frame::Body, ClientError> {
         let id = self.send(body)?;
+        self.finish_login()?;
         loop {
             let frame = self.receive()?;
             if frame.request_id != id {
@@ -460,6 +507,7 @@ impl Client {
         block_size: usize,
     ) -> Result<Vec<(u64, Vec<u8>)>, ClientError> {
         let id = self.send(client_frame::Body::Fetch(fetch))?;
+        self.finish_login()?;
         let mut blocks = Vec::new();
         loop {
             let frame = self.receive()?;
@@ -501,6 +549,7 @@ impl Client {
         for part in parts {
             ids.push(self.send(client_frame::Body::Commit(part))?);
         }
+        self.finish_login()?;
         let Some(&last) = ids.last() else {
             return Err(ClientError::Protocol("commit without parts".into()));
         };
@@ -581,5 +630,166 @@ impl Client {
             }
             return Ok(frame);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use prost::Message as _;
+    use sqlite_remote_protocol::v1::{self as pb, client_frame, server_frame};
+
+    use super::{Client, ClientConfig};
+    use crate::transport::Transport;
+    use crate::{Algorithm, Signer};
+
+    struct NoKey;
+
+    impl Signer for NoKey {
+        fn algorithm(&self) -> Algorithm {
+            Algorithm::Ed25519
+        }
+
+        fn public_key(&self) -> Vec<u8> {
+            vec![7; 32]
+        }
+
+        fn sign(&self, _message: &[u8]) -> Vec<u8> {
+            vec![0; 64]
+        }
+    }
+
+    /// A server that answers in memory and records what the client does on the connection, in order.
+    struct Recording {
+        answers: VecDeque<Vec<u8>>,
+        /// `send <request>`, `receive`, or `ping every <interval>` for each call of `logged_in`.
+        log: Arc<Mutex<Vec<String>>>,
+        /// The answer to the `Proof`: `HelloOk`, or this error.
+        refuse: Option<pb::ErrorCode>,
+    }
+
+    impl Transport for Recording {
+        fn send(&mut self, frame: Vec<u8>) -> Result<(), String> {
+            let frame = pb::ClientFrame::decode(frame.as_slice()).map_err(|err| err.to_string())?;
+            let (name, body) = match frame.body {
+                Some(client_frame::Body::Hello(_)) => (
+                    "Hello",
+                    server_frame::Body::Challenge(pb::Challenge {
+                        nonce: vec![1; 32],
+                        server_id: "ws://recording".into(),
+                        expires_at_ms: u64::MAX,
+                    }),
+                ),
+                Some(client_frame::Body::Proof(_)) => (
+                    "Proof",
+                    match self.refuse {
+                        Some(code) => server_frame::Body::Error(pb::Error {
+                            code: code.into(),
+                            detail: "refused".into(),
+                            ..Default::default()
+                        }),
+                        None => server_frame::Body::HelloOk(pb::HelloOk {
+                            protocol_version: 1,
+                            max_frame_bytes: 1 << 20,
+                            ping_interval_ms: 10_000,
+                            lease_ttl_ms: 300_000,
+                            access_token_ttl_ms: 0,
+                        }),
+                    },
+                ),
+                Some(client_frame::Body::Delete(_)) => ("Delete", server_frame::Body::Ok(pb::Ok {})),
+                other => return Err(format!("unexpected request {other:?}")),
+            };
+            self.log.lock().unwrap().push(format!("send {name}"));
+            // A server that refused the login closes the connection: it answers nothing after the refusal.
+            if self.refuse.is_none() || name != "Delete" {
+                let answer = pb::ServerFrame {
+                    request_id: frame.request_id,
+                    body: Some(body),
+                };
+                self.answers.push_back(answer.encode_to_vec());
+            }
+            Ok(())
+        }
+
+        fn receive(&mut self) -> Result<Vec<u8>, String> {
+            self.log.lock().unwrap().push("receive".into());
+            self.answers.pop_front().ok_or_else(|| "connection closed".into())
+        }
+
+        fn reopen(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn reachable(&mut self) -> bool {
+            true
+        }
+
+        fn logged_in(&mut self, ping_interval: Duration) {
+            self.log.lock().unwrap().push(format!("ping every {ping_interval:?}"));
+        }
+    }
+
+    fn recording(refuse: Option<pb::ErrorCode>) -> (Client, Arc<Mutex<Vec<String>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let transport = Recording {
+            answers: VecDeque::new(),
+            log: Arc::clone(&log),
+            refuse,
+        };
+        let config = ClientConfig {
+            url: "ws://recording".into(),
+            signer: Arc::new(NoKey),
+            token: None,
+            instance_id: [3; 16],
+            timeout: Duration::from_secs(1),
+            trace_fetches: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            extra_roots: Vec::new(),
+        };
+        let client = Client::with_transport(Box::new(transport), config).unwrap();
+        (client, log)
+    }
+
+    fn taken(log: &Mutex<Vec<String>>) -> Vec<String> {
+        std::mem::take(&mut *log.lock().unwrap())
+    }
+
+    /// The login does not wait for the answer to the `Proof`. The first request goes out right behind it, and the
+    /// client reads both answers after sending it: one round trip less than waiting for `HelloOk`.
+    #[test]
+    fn the_first_request_goes_out_behind_the_proof() {
+        let (mut client, log) = recording(None);
+        assert_eq!(
+            taken(&log),
+            ["send Hello", "receive", "send Proof", "ping every 1s"],
+            "the login sends the Proof without waiting for its answer"
+        );
+        assert_eq!(client.logins(), 1);
+
+        client.delete("db", false).unwrap();
+        assert_eq!(
+            taken(&log),
+            ["send Delete", "receive", "ping every 10s", "receive"],
+            "the request is sent before the answer to the Proof is read"
+        );
+        assert_eq!(client.limits().max_frame_bytes, 1 << 20);
+        assert_eq!(client.limits().ping_interval, Duration::from_secs(10));
+
+        client.delete("db", false).unwrap();
+        assert_eq!(taken(&log), ["send Delete", "receive"]);
+    }
+
+    /// A key the server refuses at the `Proof` is reported by the first request, and the connection counts as broken:
+    /// the server closes it.
+    #[test]
+    fn a_refused_login_fails_the_first_request() {
+        let (mut client, _log) = recording(Some(pb::ErrorCode::AccessDenied));
+        let err = client.delete("db", false).unwrap_err();
+        assert!(err.is_access_denied(), "{err}");
+        assert!(!client.is_connected());
     }
 }

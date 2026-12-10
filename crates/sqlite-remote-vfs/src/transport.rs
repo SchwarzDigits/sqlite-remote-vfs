@@ -39,8 +39,9 @@ pub(crate) trait Transport: AcrossThreads {
     /// because the server could not be reached tries to recover only when this returns true.
     fn reachable(&mut self) -> bool;
 
-    /// Called after each login with the server's ping interval. In a browser the connection worker then pings while
-    /// the connection is idle. Natively the ping thread does that.
+    /// Called when a login is sent, with a short ping interval, and again with the server's ping interval once the
+    /// login is answered. In a browser the connection worker then pings while the connection is idle. Natively the
+    /// ping thread does that.
     fn logged_in(&mut self, _ping_interval: std::time::Duration) {}
 }
 

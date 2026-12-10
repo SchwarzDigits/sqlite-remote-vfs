@@ -134,12 +134,21 @@ fn open(vfs: &RemoteVfs) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// The server refuses an unregistered key after its signature. The registration does not wait for that answer, so
+/// the first request reports it: an open with `SQLITE_AUTH`, another request as access denied.
 #[test]
 fn an_unregistered_key_is_denied() {
     let Some(setup) = setup() else { return };
-    let err = register(&setup.url, &CompositeKey::fresh())
-        .err()
-        .expect("the login is refused");
+    let vfs = register(&setup.url, &CompositeKey::fresh()).expect("the registration sends the login");
+    let err = open(&vfs).expect_err("the login is refused");
+    assert_eq!(
+        err.sqlite_error_code(),
+        Some(ErrorCode::AuthorizationForStatementDenied),
+        "{err}"
+    );
+
+    let vfs = register(&setup.url, &CompositeKey::fresh()).expect("the registration sends the login");
+    let err = vfs.usage().expect_err("the login is refused");
     assert!(err.is_access_denied(), "{err}");
 }
 
@@ -215,6 +224,11 @@ fn a_deleted_owner_can_no_longer_store() {
     assert!(body.contains(r#""deleted":true"#), "{body}");
     conn.execute("INSERT INTO t VALUES ('after')", [])
         .expect_err("the deleted key's database no longer takes a commit");
-    let err = register(&setup.url, &signer).err().expect("the deleted key is refused");
-    assert!(err.is_access_denied(), "{err}");
+    let vfs = register(&setup.url, &signer).expect("the registration sends the login");
+    let err = open(&vfs).expect_err("the deleted key is refused");
+    assert_eq!(
+        err.sqlite_error_code(),
+        Some(ErrorCode::AuthorizationForStatementDenied),
+        "{err}"
+    );
 }
