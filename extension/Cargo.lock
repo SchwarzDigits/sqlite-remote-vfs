@@ -668,14 +668,14 @@ checksum = "ba467056f1b547ed52077911161fc86985becbc60e8e1857c8a144dab0def891"
 
 [[package]]
 name = "sqlite-remote-protocol"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "prost",
 ]
 
 [[package]]
 name = "sqlite-remote-vfs"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "base64",
  "getrandom 0.3.4",
@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "sqlite-remote-vfs-ffi"
-version = "0.7.1"
+version = "0.7.2"
 dependencies = [
  "sqlite-remote-vfs",
 ]
