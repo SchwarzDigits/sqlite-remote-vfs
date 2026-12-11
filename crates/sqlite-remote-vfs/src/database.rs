@@ -367,10 +367,13 @@ impl Source for Fetch<'_> {
             return Err(broken.clone());
         }
         // Try the local copy first. Its reads are queued behind pending writes, so it returns the state of the last
-        // commit.
-        if remote.take_from_copy(pages, first, count, stats) {
+        // commit. It may end before the window does, at a gap: the window can start behind the block SQLite asked
+        // for, so the rest, that block among it, comes from the server.
+        let taken = remote.take_from_copy(pages, first, count, stats);
+        if taken == count {
             return Ok(());
         }
+        let (first, count) = (first + taken, count - taken);
         if !remote.on_current_connection(self.client) {
             // Reads reconnect once, without a deadline. If that fails, the read fails.
             remote
@@ -551,30 +554,41 @@ impl Remote {
     }
 
     /// Loads the blocks from `first` on that the local copy holds, at most `count` and up to the first missing block.
-    /// Returns true if block `first` was loaded.
-    fn take_from_copy(&mut self, pages: &mut Pages, first: u64, count: u64, stats: &mut Stats) -> bool {
+    /// Returns the number of blocks loaded, so that block `first + n` is the first one not loaded.
+    fn take_from_copy(&mut self, pages: &mut Pages, first: u64, count: u64, stats: &mut Stats) -> u64 {
         if self.local.is_none() {
-            return false;
+            return 0;
         }
-        stats.local_reads += 1;
-        let count = count.min(crate::local::blocks_per_read(pages.page_size()));
-        let read = match self.local.read(first, count) {
-            Ok(read) => read,
-            Err(_) => {
-                stats.local_failures += 1;
-                self.local = LocalCopy::None;
-                return false;
+        let per_read = crate::local::blocks_per_read(pages.page_size());
+        let mut taken = 0;
+        while taken < count {
+            let wanted = (count - taken).min(per_read);
+            stats.local_reads += 1;
+            let mut read = match self.local.read(first + taken, wanted) {
+                Ok(read) => read,
+                Err(_) => {
+                    stats.local_failures += 1;
+                    self.local = LocalCopy::None;
+                    return taken;
+                }
+            };
+            read.truncate(wanted as usize);
+            if read.is_empty() || read.iter().any(|block| block.len() != pages.page_size()) {
+                stats.local_misses += 1;
+                return taken;
             }
-        };
-        if read.is_empty() || read.iter().any(|block| block.len() != pages.page_size()) {
-            stats.local_misses += 1;
-            return false;
+            let got = read.len() as u64;
+            stats.local_blocks_read += got;
+            for (offset, data) in read.into_iter().enumerate() {
+                pages.keep(first + taken + offset as u64, data);
+            }
+            taken += got;
+            if got < wanted {
+                // A gap in the copy.
+                break;
+            }
         }
-        stats.local_blocks_read += read.len() as u64;
-        for (offset, data) in read.into_iter().enumerate() {
-            pages.keep(first + offset as u64, data);
-        }
-        true
+        taken
     }
 
     /// Clears the local copy but keeps the store for later writes. Disables the local copy if clearing fails.
@@ -822,7 +836,7 @@ fn runs(blocks: &[u64]) -> Vec<(u64, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::VecDeque;
+    use std::collections::{BTreeMap, VecDeque};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -831,6 +845,7 @@ mod tests {
 
     use super::{Broken, Database, OpenOptions};
     use crate::client::{Client, ClientConfig, ClientError};
+    use crate::local::{Head, LocalStore};
     use crate::pages::MAX_PAGE_COUNT;
     use crate::transport::Transport;
     use crate::{Algorithm, Signer, Stats};
@@ -1100,6 +1115,143 @@ mod tests {
         let mut buf = vec![0u8; PAGE as usize];
         assert!(db.read(&mut client, &mut buf, PAGE.into(), &mut stats).unwrap());
         assert!(buf.iter().all(|&byte| byte == 0x5a));
+    }
+
+    /// The blocks of a [`HeldCopy`], by index.
+    type HeldBlocks = Arc<Mutex<BTreeMap<u64, Vec<u8>>>>;
+
+    /// A local copy in memory, current at version 0 of database "db" of "subject". The blocks are shared with the
+    /// test, so that it can see what was written back.
+    struct HeldCopy {
+        head: Head,
+        blocks: HeldBlocks,
+    }
+
+    impl HeldCopy {
+        /// A copy of `page_count` blocks of `page_size` bytes filled with 0xc0, without the blocks in `gaps`.
+        fn new(page_size: u32, page_count: u64, gaps: &[u64]) -> (Self, HeldBlocks) {
+            let blocks: BTreeMap<u64, Vec<u8>> = (0..page_count)
+                .filter(|index| !gaps.contains(index))
+                .map(|index| (index, vec![0xc0; page_size as usize]))
+                .collect();
+            let blocks = Arc::new(Mutex::new(blocks));
+            let head = Head {
+                subject: "subject".into(),
+                db_id: "db".into(),
+                page_size,
+                page_count,
+                version: 0,
+            };
+            let copy = HeldCopy {
+                head,
+                blocks: Arc::clone(&blocks),
+            };
+            (copy, blocks)
+        }
+    }
+
+    impl LocalStore for HeldCopy {
+        fn head(&mut self) -> Result<Option<Head>, String> {
+            Ok(Some(self.head.clone()))
+        }
+
+        fn read(&mut self, first: u64, count: u64) -> Result<Vec<Vec<u8>>, String> {
+            let blocks = self.blocks.lock().unwrap();
+            Ok((first..first + count)
+                .map_while(|index| blocks.get(&index).cloned())
+                .collect())
+        }
+
+        fn write(&mut self, head: &Head, blocks: &[(u64, &[u8])]) -> Result<(), String> {
+            self.head = head.clone();
+            let mut held = self.blocks.lock().unwrap();
+            for (index, data) in blocks {
+                held.insert(*index, data.to_vec());
+            }
+            Ok(())
+        }
+
+        fn forget(&mut self, head: &Head, blocks: &[u64]) -> Result<(), String> {
+            self.head = head.clone();
+            let mut held = self.blocks.lock().unwrap();
+            for index in blocks {
+                held.remove(index);
+            }
+            Ok(())
+        }
+
+        fn clear(&mut self) -> Result<(), String> {
+            self.blocks.lock().unwrap().clear();
+            Ok(())
+        }
+    }
+
+    /// Reads block `index` and returns its first byte, after checking that all its bytes are equal.
+    fn byte_of(db: &mut Database, client: &mut Client, page_size: u32, index: u64, stats: &mut Stats) -> u8 {
+        let mut buf = vec![0u8; page_size as usize];
+        assert!(db.read(client, &mut buf, index * u64::from(page_size), stats).unwrap());
+        assert!(buf.iter().all(|&byte| byte == buf[0]), "block {index} is mixed");
+        buf[0]
+    }
+
+    #[test]
+    fn a_block_at_a_gap_of_the_local_copy_comes_from_the_server() {
+        // The copy lacks block 10, e.g. because another instance changed it. Block 11 and the 7 after it are read
+        // first, so the window for block 10 starts behind it, at block 3, on a run that the copy holds.
+        let (copy, held) = HeldCopy::new(PAGE, 20, &[10]);
+        let (mut client, _) = scripted(0, PAGE, 20);
+        let mut stats = Stats::default();
+        let mut opening = options(Some(8));
+        opening.create = false;
+        opening.local = Some(Box::new(copy));
+        let mut db = Database::open(&mut client, "db", opening, &mut stats).unwrap();
+
+        assert_eq!(byte_of(&mut db, &mut client, PAGE, 11, &mut stats), 0xc0);
+        assert_eq!(stats.fetches, 0, "block 11 and the blocks after it come from the copy");
+
+        assert_eq!(
+            byte_of(&mut db, &mut client, PAGE, 10, &mut stats),
+            0x5a,
+            "block 10 must come from the server, not be zeros"
+        );
+        assert_eq!(
+            (stats.fetches, stats.fetched_blocks),
+            (1, 1),
+            "only block 10 is fetched"
+        );
+        assert_eq!(
+            byte_of(&mut db, &mut client, PAGE, 3, &mut stats),
+            0xc0,
+            "the run before the gap"
+        );
+        assert_eq!(stats.fetches, 1);
+        assert_eq!(
+            held.lock().unwrap().get(&10).map(|block| block[0]),
+            Some(0x5a),
+            "the fetched block fills the gap in the copy"
+        );
+    }
+
+    #[test]
+    fn a_window_longer_than_one_read_of_the_local_copy_is_read_whole() {
+        // With blocks of 64 KiB the copy is read 16 blocks at a time. Reading the last block first makes a window of
+        // 32 blocks that ends at the block asked for.
+        let page_size = 65536;
+        let (copy, _) = HeldCopy::new(page_size, 40, &[]);
+        let (mut client, _) = scripted(0, page_size, 40);
+        let mut stats = Stats::default();
+        let mut opening = options(Some(32));
+        opening.create = false;
+        opening.local = Some(Box::new(copy));
+        let mut db = Database::open(&mut client, "db", opening, &mut stats).unwrap();
+
+        assert_eq!(
+            byte_of(&mut db, &mut client, page_size, 39, &mut stats),
+            0xc0,
+            "block 39 must come from the copy, not be zeros"
+        );
+        assert_eq!(stats.fetches, 0, "the copy holds every block");
+        assert_eq!(stats.local_blocks_read, 32);
     }
 
     #[test]

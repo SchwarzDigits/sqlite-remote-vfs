@@ -327,6 +327,63 @@ async fn stale_local_copy_is_caught_up() {
     );
 }
 
+async fn register_on_demand(url: &str, subject: &Arc<dyn Signer>) -> RemoteVfs {
+    let mut config = common::config(url, subject, Cache::Browser);
+    config.takeover = true;
+    config.load = Load::OnDemand { blocks_per_fetch: 8 };
+    RemoteVfs::register_async(&unique("vfs"), config)
+        .await
+        .expect("register the VFS")
+}
+
+#[wasm_bindgen_test]
+async fn gaps_left_by_another_instance_are_fetched_on_demand() {
+    let Some(url) = SERVER else { return };
+    let subject = common::key();
+
+    let vfs = register_on_demand(url, &subject).await;
+    let conn = open(&vfs);
+    conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, payload BLOB)")
+        .expect("create");
+    conn.execute_batch("BEGIN").expect("begin");
+    for id in 1..=400 {
+        conn.execute("INSERT INTO t VALUES (?1, randomblob(400))", [id])
+            .expect("insert");
+    }
+    conn.execute_batch("COMMIT").expect("commit");
+    drop(conn);
+    drop(vfs);
+
+    // A second VFS without a local copy changes the newest rows, which lie in the last blocks of the file.
+    let elsewhere = {
+        let mut config = common::config(url, &subject, Cache::None);
+        config.takeover = true;
+        RemoteVfs::register_async(&unique("vfs"), config)
+            .await
+            .expect("register the VFS")
+    };
+    let conn = open(&elsewhere);
+    conn.execute("UPDATE t SET payload = randomblob(400) WHERE id > 390", [])
+        .expect("change rows through the second VFS");
+    drop(conn);
+    drop(elsewhere);
+
+    // The catch-up removes the changed blocks from the copy in IndexedDB. Nothing follows the last block, so the
+    // window for it starts behind it, on a run that the copy holds, and ends at the gap.
+    let again = register_on_demand(url, &subject).await;
+    let conn = open(&again);
+    let newest: i64 = conn
+        .query_row("SELECT length(payload) FROM t WHERE id = 400", [], |row| row.get(0))
+        .expect("read the newest row");
+    assert_eq!(newest, 400);
+    assert_eq!(count(&conn), 400);
+    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+    assert_eq!(integrity, "ok");
+    let stats = again.stats();
+    assert_eq!(stats.caught_up, 1, "local copy must be caught up once");
+    assert!(stats.fetches > 0, "the changed blocks must be fetched");
+}
+
 #[wasm_bindgen_test]
 async fn local_copy_is_used_again_after_close_in_same_vfs() {
     let Some(url) = SERVER else { return };
