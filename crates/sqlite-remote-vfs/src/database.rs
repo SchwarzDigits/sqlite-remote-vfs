@@ -1225,11 +1225,10 @@ mod tests {
             "the run before the gap"
         );
         assert_eq!(stats.fetches, 1);
-        assert_eq!(
-            held.lock().unwrap().get(&10).map(|block| block[0]),
-            Some(0x5a),
-            "the fetched block fills the gap in the copy"
-        );
+        // Natively the copy is written on a background thread, which finishes its writes when it is dropped.
+        drop(db);
+        let filled = held.lock().unwrap().get(&10).map(|block| block[0]);
+        assert_eq!(filled, Some(0x5a), "the fetched block fills the gap in the copy");
     }
 
     #[test]
