@@ -556,6 +556,59 @@ fn stale_local_copy_is_caught_up() {
 }
 
 #[test]
+fn gaps_left_by_another_instance_are_fetched_on_demand() {
+    let Some(url) = server_url() else { return };
+    let subject = TestSigner::fresh();
+    let path = copy_path("gaps-on-demand");
+    let on_demand = |path: &std::path::Path| {
+        let mut config = with_copy(&url, &subject, path);
+        config.load = Load::OnDemand { blocks_per_fetch: 8 };
+        config
+    };
+
+    let vfs = register(on_demand(&path));
+    fill(&vfs, 400);
+    drop(vfs);
+
+    // Another instance without a local copy changes the newest rows, which lie in the last blocks of the file.
+    let other = register(Config::server(&url, subject.clone()));
+    let conn = open(&other, "db", &KEY).expect("open from second instance");
+    conn.execute("UPDATE t SET payload = randomblob(400) WHERE id >= 390", [])
+        .expect("change rows");
+    drop(conn);
+    drop(other);
+
+    // The catch-up removes the changed blocks from the copy. Nothing follows the last block, so the window for it
+    // starts behind it, on a run that the copy holds, and ends at the gap.
+    let again = register(on_demand(&path));
+    let conn = open(&again, "db", &KEY).expect("reopen database");
+    let newest: i64 = conn
+        .query_row("SELECT length(payload) FROM t WHERE id = 399", [], |row| row.get(0))
+        .expect("read the newest row");
+    assert_eq!(newest, 400);
+    let ids: Vec<i64> = conn
+        .prepare("SELECT id FROM t ORDER BY id DESC")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .expect("scan backwards");
+    assert_eq!(ids.len(), 400);
+    assert_eq!(integrity(&conn), "ok");
+    let stats = again.stats();
+    assert_eq!(stats.caught_up, 1, "local copy must be caught up");
+    assert!(
+        stats.forgotten_blocks >= 2,
+        "the header and a leaf changed: {}",
+        stats.forgotten_blocks
+    );
+    assert!(stats.fetches > 0, "the changed blocks must be fetched");
+    drop(conn);
+    drop(again);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
 fn local_copy_too_far_behind_is_replaced() {
     let Some(url) = server_url() else { return };
     let subject = TestSigner::fresh();
