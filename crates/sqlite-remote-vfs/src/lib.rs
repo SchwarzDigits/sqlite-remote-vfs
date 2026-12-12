@@ -87,7 +87,8 @@ pub enum Cache {
     #[cfg(not(target_arch = "wasm32"))]
     File(std::path::PathBuf),
     /// Cache in IndexedDB, managed by the connection worker: one IndexedDB database per database, named
-    /// `sqlite-remote-vfs-cache-<subject>/<database>`.
+    /// `sqlite-remote-vfs-cache/<scope>/<database>` under the scope the server sends at login, or with a server that
+    /// sends none `sqlite-remote-vfs-cache-<subject>/<database>`.
     #[cfg(target_arch = "wasm32")]
     Browser,
 }

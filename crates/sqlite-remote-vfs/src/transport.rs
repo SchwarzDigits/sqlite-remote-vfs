@@ -726,8 +726,8 @@ mod imp {
             }
         }
 
-        fn select(&mut self, db_id: &str) -> Result<(), String> {
-            let name = db_id.as_bytes();
+        fn select(&mut self, name: &str) -> Result<(), String> {
+            let name = name.as_bytes();
             let length = u32::try_from(name.len())
                 .ok()
                 .filter(|length| *length <= CAPACITY)
@@ -741,35 +741,41 @@ mod imp {
     }
 
     /// Encodes the head in the layout the worker reads, little-endian: page size, page count, version, the lengths of
-    /// subject and database id, then both strings.
+    /// scope, database id and data_id, then the three.
     fn head_bytes(head: &Head) -> Vec<u8> {
-        let subject = head.subject.as_bytes();
-        let db_id = head.db_id.as_bytes();
-        let mut bytes = Vec::with_capacity(24 + subject.len() + db_id.len());
+        let fields = [head.scope.as_bytes(), head.db_id.as_bytes(), head.data_id.as_slice()];
+        let mut bytes = Vec::with_capacity(26 + fields.iter().map(|field| field.len()).sum::<usize>());
         bytes.extend_from_slice(&head.page_size.to_le_bytes());
         bytes.extend_from_slice(&head.page_count.to_le_bytes());
         bytes.extend_from_slice(&head.version.to_le_bytes());
-        bytes.extend_from_slice(&(subject.len() as u16).to_le_bytes());
-        bytes.extend_from_slice(&(db_id.len() as u16).to_le_bytes());
-        bytes.extend_from_slice(subject);
-        bytes.extend_from_slice(db_id);
+        for field in fields {
+            bytes.extend_from_slice(&(field.len() as u16).to_le_bytes());
+        }
+        for field in fields {
+            bytes.extend_from_slice(field);
+        }
         bytes
     }
 
     fn head_from(bytes: &[u8]) -> Option<Head> {
-        if bytes.len() < 24 {
+        if bytes.len() < 26 {
             return None;
         }
         let page_size = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
         let page_count = u64::from_le_bytes(bytes[4..12].try_into().ok()?);
         let version = u64::from_le_bytes(bytes[12..20].try_into().ok()?);
-        let subject_len = u16::from_le_bytes(bytes[20..22].try_into().ok()?) as usize;
-        let db_id_len = u16::from_le_bytes(bytes[22..24].try_into().ok()?) as usize;
-        let subject = String::from_utf8(bytes.get(24..24 + subject_len)?.to_vec()).ok()?;
-        let db_id = String::from_utf8(bytes.get(24 + subject_len..24 + subject_len + db_id_len)?.to_vec()).ok()?;
+        let length = |at: usize| Some(u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?) as usize);
+        let (scope_len, db_id_len, data_id_len) = (length(20)?, length(22)?, length(24)?);
+        let start = 26;
+        let scope = String::from_utf8(bytes.get(start..start + scope_len)?.to_vec()).ok()?;
+        let start = start + scope_len;
+        let db_id = String::from_utf8(bytes.get(start..start + db_id_len)?.to_vec()).ok()?;
+        let start = start + db_id_len;
+        let data_id = bytes.get(start..start + data_id_len)?.to_vec();
         Some(Head {
-            subject,
+            scope,
             db_id,
+            data_id,
             page_size,
             page_count,
             version,
@@ -848,15 +854,7 @@ mod imp {
     pub(crate) async fn start(
         config: &ClientConfig,
     ) -> Result<(Box<dyn Transport>, Box<dyn LocalStore>, Pushes), String> {
-        let copy_prefix = format!("sqlite-remote-vfs-cache-{}", crate::subject(&*config.signer));
-        let shared = launch(
-            &[
-                ("url", config.url.as_str().into()),
-                ("copyPrefix", copy_prefix.as_str().into()),
-            ],
-            config.timeout,
-        )
-        .await?;
+        let shared = launch(&[("url", config.url.as_str().into())], config.timeout).await?;
         shared.wait_until_open()?;
 
         // The connection worker posts {push: Uint8Array} for every frame with request id 0.

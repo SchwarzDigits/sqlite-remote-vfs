@@ -140,6 +140,11 @@ message HelloOk {
   // and server need not agree. The client reconnects with a new token before this time has passed, between two
   // requests. Shortly after it has passed, the server closes the connection at the next frame.
   uint64 access_token_ttl_ms = 5;
+  // Where the client keeps the caches of its databases, opaque, at most 64 bytes. It stays the same for every key that
+  // can take over this key's databases: for a registered key, the same owner and label; for a key under an access
+  // token, the same owner (`sub`); otherwise the same key. Two servers that do not share their store send different
+  // scopes. Empty from a server that does not send it; the client then keeps its caches under its subject.
+  bytes cache_scope = 6;
 }
 
 // Opens a database and acquires its lease, the exclusive right to commit to it. Answered with `Opened`.
@@ -185,6 +190,10 @@ message Opened {
   // commit_id of the last applied commit. A client whose commit was not acknowledged compares it with its own
   // commit_id to find out whether the commit was applied.
   bytes last_commit_id = 6;
+  // Identifies the database's content, opaque, at most 64 bytes. It stays the same while the database exists, also
+  // when it passes to another key, and is new when the database is created again, also after a deletion. A cache
+  // whose data_id differs belongs to another database and is not used. Empty from a server that does not send it.
+  bytes data_id = 7;
 }
 
 // Requests blocks as of `version`. Either one range (`first_block` and `count`) or several (`ranges`). Answered with

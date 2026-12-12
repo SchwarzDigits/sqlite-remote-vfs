@@ -22,6 +22,7 @@ use rsqlite_vfs::{
 
 use crate::client::Client;
 use crate::database::{Broken, Database, OpenOptions};
+use crate::local::Scope;
 #[cfg(target_arch = "wasm32")]
 use crate::local_database::{LocalDatabase, LocalOptions};
 use crate::platform;
@@ -551,8 +552,13 @@ impl SQLiteVfs<Io> for Vfs {
     }
 }
 
-/// Creates the cache store configured in `Server::cache` and selects database `name` in it.
-fn cache_store(data: &AppData, name: &str) -> Option<Box<dyn crate::local::LocalStore>> {
+/// Where the client keeps its caches: under the cache scope the server sent at the last login, or under its subject.
+fn cache_scope(client: &Client, server: &ServerBackend) -> Scope {
+    Scope::new(client.cache_scope(), crate::subject(&*server.settings.signer))
+}
+
+/// Creates the cache store configured in `Server::cache` and selects the cache of database `name` under `scope` in it.
+fn cache_store(data: &AppData, scope: &Scope, name: &str) -> Option<Box<dyn crate::local::LocalStore>> {
     let server = data.server();
     let mut store: Box<dyn crate::local::LocalStore> = match &server.settings.cache {
         Cache::None => return None,
@@ -563,7 +569,7 @@ fn cache_store(data: &AppData, name: &str) -> Option<Box<dyn crate::local::Local
         #[cfg(target_arch = "wasm32")]
         Cache::Browser => lock(&server.browser_cache).take()?,
     };
-    match store.select(name) {
+    match store.select(&scope.cache_name(name)) {
         Ok(()) => Some(store),
         // Without a cache the database is read from the server.
         Err(_) => {
@@ -610,7 +616,7 @@ pub(crate) fn delete_slot(data: &AppData) -> Result<(), crate::Error> {
 /// Deletes a database on the page server, then its cache if the cache belongs to it.
 fn delete_on_server(data: &AppData, name: &str) -> Result<(), crate::Error> {
     let server = data.server();
-    {
+    let scope = {
         let mut client = lock(&server.client);
         if !client.is_connected() {
             client
@@ -620,14 +626,14 @@ fn delete_on_server(data: &AppData, name: &str) -> Result<(), crate::Error> {
         client
             .delete(name, data.config.takeover)
             .map_err(|err| crate::Error::client(&format!("deleting {name}"), err))?;
-    }
+        cache_scope(&client, server)
+    };
 
-    let Some(mut store) = cache_store(data, name) else {
+    let Some(mut store) = cache_store(data, &scope, name) else {
         return Ok(());
     };
-    let subject = crate::subject(&*server.settings.signer);
     let result = match store.head() {
-        Ok(Some(head)) if head.subject == subject && head.db_id == name => store.clear(),
+        Ok(Some(head)) if head.scope == scope.name() && head.db_id == name => store.clear(),
         Ok(_) => Ok(()),
         Err(err) => Err(err),
     };
@@ -776,10 +782,15 @@ fn open_on_server(data: &AppData, server: &ServerBackend, name: &str, create: bo
         takeover: data.config.takeover,
         blocks_per_fetch: blocks_per_fetch(&data.config),
         cap: cap(&data.config),
-        subject: crate::subject(&*server.settings.signer),
-        local: cache_store(data, name),
     };
-    match Database::open(&mut client, name, options, &mut lock(&data.stats)) {
+    let opened = Database::open(&mut client, name, options).and_then(|mut db| {
+        // Known now: the answer to the login comes at the latest with the open's.
+        let scope = cache_scope(&client, server);
+        let local = cache_store(data, &scope, name);
+        db.load(&mut client, local, &scope, &mut lock(&data.stats))?;
+        Ok(db)
+    });
+    match opened {
         Ok(db) => Ok(db),
         // The answer to the login comes with the open's: see `Client::say_hello`.
         Err(err) if err.is_access_denied() => Err(io_error(VfsErrorCode::Auth, err.to_string())),

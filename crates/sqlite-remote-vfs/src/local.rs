@@ -13,18 +13,66 @@
 
 use crate::transport::AcrossThreads;
 
-/// Metadata record of a local copy: owner, database, page size, page count and the version of the blocks it holds.
-/// It is written atomically together with its blocks, so it always matches them.
+/// Metadata record of a local copy: its scope, the database, page size, page count and the version of the blocks it
+/// holds. It is written atomically together with its blocks, so it always matches them.
+///
+/// A copy is used only for the open database with the same scope, name, data_id and page size.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Head {
-    /// Owner and name of the database. A copy whose owner, name or page size differs from the open database is not
-    /// used.
-    pub subject: String,
+    /// The scope the copy was written under, see [`Scope`].
+    pub scope: String,
+    /// Name of the database.
     pub db_id: String,
+    /// The database's `data_id` from the server, empty from a server that sends none.
+    pub data_id: Vec<u8>,
     pub page_size: u32,
     pub page_count: u64,
     pub version: u64,
 }
+
+/// Where a client keeps the caches of its databases: under the cache scope the server sent at login, or with a server
+/// that sends none, under the client's subject. A scope from the server stays the same when a new key takes over the
+/// databases, so their caches stay usable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Scope {
+    name: String,
+    from_server: bool,
+}
+
+impl Scope {
+    pub fn new(cache_scope: Option<&[u8]>, subject: String) -> Self {
+        use base64::Engine as _;
+        match cache_scope {
+            Some(scope) => Scope {
+                name: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(scope),
+                from_server: true,
+            },
+            None => Scope {
+                name: subject,
+                from_server: false,
+            },
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Name of the cache of database `db_id` in a browser: an IndexedDB database
+    /// `sqlite-remote-vfs-cache/<scope>/<name>`, or with a server that sends no scope
+    /// `sqlite-remote-vfs-cache-<subject>/<name>`, as before.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn cache_name(&self, db_id: &str) -> String {
+        if self.from_server {
+            format!("{BROWSER_CACHE_PREFIX}/{}/{db_id}", self.name)
+        } else {
+            format!("{BROWSER_CACHE_PREFIX}-{}/{db_id}", self.name)
+        }
+    }
+}
+
+/// Start of the names of the caches in a browser.
+const BROWSER_CACHE_PREFIX: &str = "sqlite-remote-vfs-cache";
 
 /// Storage backend of a local copy. Errors are not fatal: the caller disables the copy and uses the server.
 pub(crate) trait LocalStore: AcrossThreads {
@@ -48,9 +96,9 @@ pub(crate) trait LocalStore: AcrossThreads {
     /// Deletes the local copy.
     fn clear(&mut self) -> Result<(), String>;
 
-    /// Switches to the copy of database `db_id`, for a store that keeps one copy per database. A store with a single
-    /// copy ignores it.
-    fn select(&mut self, _db_id: &str) -> Result<(), String> {
+    /// Switches to the copy named `name` (see [`Scope::cache_name`]), for a store that keeps one copy per database. A
+    /// store with a single copy ignores it.
+    fn select(&mut self, _name: &str) -> Result<(), String> {
         Ok(())
     }
 
@@ -227,7 +275,7 @@ mod file {
     use super::{Head, LocalStore};
     use crate::pages::{MAX_PAGE_COUNT, MAX_PAGE_SIZE};
 
-    const MAGIC: &[u8; 8] = b"rvfslcl2";
+    const MAGIC: &[u8; 8] = b"rvfslcl3";
     /// Size of the header at the start of the file. Blocks start at this offset.
     const HEADER_BYTES: u64 = 4096;
     const CLEAN: u8 = 0;
@@ -447,14 +495,16 @@ mod file {
         bytes[12..16].copy_from_slice(&head.page_size.to_le_bytes());
         bytes[16..24].copy_from_slice(&head.page_count.to_le_bytes());
         bytes[24..32].copy_from_slice(&head.version.to_le_bytes());
-        let subject = head.subject.as_bytes();
-        let db_id = head.db_id.as_bytes();
-        bytes[32..34].copy_from_slice(&(subject.len() as u16).to_le_bytes());
-        bytes[34..36].copy_from_slice(&(db_id.len() as u16).to_le_bytes());
-        let start = 36;
-        bytes[start..start + subject.len()].copy_from_slice(subject);
-        let start = start + subject.len();
-        bytes[start..start + db_id.len()].copy_from_slice(db_id);
+        let mut start = 38;
+        for (at, field) in [
+            (32, head.scope.as_bytes()),
+            (34, head.db_id.as_bytes()),
+            (36, head.data_id.as_slice()),
+        ] {
+            bytes[at..at + 2].copy_from_slice(&(field.len() as u16).to_le_bytes());
+            bytes[start..start + field.len()].copy_from_slice(field);
+            start += field.len();
+        }
         bytes
     }
 
@@ -472,16 +522,19 @@ mod file {
             return None;
         }
         let version = u64::from_le_bytes(bytes[24..32].try_into().ok()?);
-        let subject_len = u16::from_le_bytes(bytes[32..34].try_into().ok()?) as usize;
-        let db_id_len = u16::from_le_bytes(bytes[34..36].try_into().ok()?) as usize;
-        let start = 36;
-        let subject = String::from_utf8(bytes.get(start..start + subject_len)?.to_vec()).ok()?;
-        let start = start + subject_len;
+        let length = |at: usize| Some(u16::from_le_bytes(bytes[at..at + 2].try_into().ok()?) as usize);
+        let (scope_len, db_id_len, data_id_len) = (length(32)?, length(34)?, length(36)?);
+        let start = 38;
+        let scope = String::from_utf8(bytes.get(start..start + scope_len)?.to_vec()).ok()?;
+        let start = start + scope_len;
         let db_id = String::from_utf8(bytes.get(start..start + db_id_len)?.to_vec()).ok()?;
+        let start = start + db_id_len;
+        let data_id = bytes.get(start..start + data_id_len)?.to_vec();
         Some((
             Head {
-                subject,
+                scope,
                 db_id,
+                data_id,
                 page_size,
                 page_count,
                 version,
@@ -501,8 +554,9 @@ mod tests {
 
     fn head(version: u64, page_count: u64) -> Head {
         Head {
-            subject: "alice".into(),
+            scope: "alice".into(),
             db_id: "db".into(),
+            data_id: vec![0xdd; 16],
             page_size: 8,
             page_count,
             version,
@@ -650,6 +704,20 @@ mod tests {
             "the undamaged header"
         );
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn caches_lie_under_the_servers_scope_or_the_subject() {
+        let scope = Scope::new(Some(&[0xfb, 0xff]), "subject".into());
+        assert_eq!(scope.name(), "-_8");
+        assert_eq!(scope.cache_name("db"), "sqlite-remote-vfs-cache/-_8/db");
+        let scope = Scope::new(None, "subject".into());
+        assert_eq!(scope.name(), "subject");
+        assert_eq!(
+            scope.cache_name("db"),
+            "sqlite-remote-vfs-cache-subject/db",
+            "as before"
+        );
     }
 
     #[test]

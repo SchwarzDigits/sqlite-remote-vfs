@@ -274,6 +274,7 @@ Closing and opening the database again resets it.
 |---|---|---|
 | **Cache** | `Server::cache`: `Cache::None` (default), `Cache::File(path)` natively, `Cache::Browser` in the browser | serves reads without a round trip. Holds only data the server has acknowledged, and may be incomplete: missing blocks come from the server. In the browser, every database has its own IndexedDB database |
 | **Catch-up** | | a stale cache is brought up to date from the server: only the blocks changed since its version are discarded |
+| **Ownership** | | a cache is used only for the database it was written for. The server names each database's content with a `data_id`, and at login a scope that stays the same when the operator passes the databases to a new key of the same owner and label. A cache under the same scope with the same `data_id` is caught up, also under a new key; any other is cleared. A server that sends neither keeps the cache under the subject, as before |
 | **Memory** | `Config::memory`: `Memory::Unlimited` (default) or `Memory::Blocks(n)` | `Blocks(n)` keeps at most `n` blocks in memory and evicts the least recently used. Blocks changed since the last commit are never evicted |
 | **Loading** | `Config::load`: `Load::Preload` (default) or `Load::OnDemand { blocks_per_fetch }` | `Preload` reads the whole database when it is opened. `OnDemand` fetches blocks when SQLite first reads them, `blocks_per_fetch` consecutive blocks per fetch |
 
@@ -292,7 +293,10 @@ Closing and opening the database again resets it.
 - Serve the page cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin`,
   `Cross-Origin-Embedder-Policy: require-corp`). The VFS uses `SharedArrayBuffer`.
 - The VFS starts a second worker that holds the WebSocket connection.
-- `Cache::Browser` keeps the cache in IndexedDB.
+- `Cache::Browser` keeps the cache in IndexedDB, one database per database: `sqlite-remote-vfs-cache/<scope>/<name>`,
+  or with a server that sends no scope `sqlite-remote-vfs-cache-<subject>/<name>`. Once the server sends a scope, the
+  VFS deletes the caches named after a subject, also those of another server on the same origin that sends none: its
+  clients then load their databases anew.
 
 [`browser/`](browser/README.md) builds SQLite with SQLite3 Multiple Ciphers for the browser and holds the browser
 tests. Its README lists them and how to run them.

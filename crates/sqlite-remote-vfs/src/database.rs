@@ -7,7 +7,7 @@ use sqlite_remote_protocol::v1::{self as pb, client_frame, server_frame};
 
 use crate::Stats;
 use crate::client::{Client, ClientError};
-use crate::local::{Head, LocalCopy, LocalStore};
+use crate::local::{Head, LocalCopy, LocalStore, Scope};
 use crate::pages::{MAX_PAGE_COUNT, Pages, Source, valid_page_size};
 use crate::platform::Moment;
 
@@ -16,6 +16,8 @@ const COMMIT_ID_BYTES: usize = 16;
 const COMMIT_FRAME_OVERHEAD: usize = 256;
 const COMMIT_BLOCK_OVERHEAD: usize = 16;
 const RECONNECT_PAUSE: Duration = Duration::from_millis(200);
+/// Longest `data_id` the client accepts from the server, as the protocol allows. It is stored in the local copy's head.
+const MAX_DATA_ID_BYTES: usize = 64;
 /// Maximum number of block ranges in the single fetch request that catches up a local copy. It bounds the size of
 /// that request. The server rejects requests with more ranges.
 const MAX_CATCH_UP_RANGES: usize = 4096;
@@ -51,7 +53,11 @@ pub(crate) struct Database {
 /// Server side of an open database.
 struct Remote {
     db_id: String,
-    subject: String,
+    /// The scope the local copy lies under, see [`Scope`]. Set when the database is loaded.
+    scope: String,
+    /// The database's `data_id` from the server, empty from a server that sends none. A local copy with another one
+    /// belongs to another database.
+    data_id: Vec<u8>,
     version: u64,
     lease_id: Vec<u8>,
     lease_epoch: u64,
@@ -79,20 +85,12 @@ pub(crate) struct OpenOptions {
     pub takeover: bool,
     pub blocks_per_fetch: Option<u64>,
     pub cap: Option<u64>,
-    /// Owner of the database. A local copy that belongs to another subject is not used.
-    pub subject: String,
-    pub local: Option<Box<dyn LocalStore>>,
 }
 
 impl Database {
-    /// Opens the database on the server and takes its lease. With `Load::Preload`, also loads all blocks: from the
-    /// local copy if it is current and complete, otherwise from the server.
-    pub fn open(
-        client: &mut Client,
-        db_id: &str,
-        options: OpenOptions,
-        stats: &mut Stats,
-    ) -> Result<Self, ClientError> {
+    /// Opens the database on the server and takes its lease. [`Database::load`] then loads it; until then it is not
+    /// usable.
+    pub fn open(client: &mut Client, db_id: &str, options: OpenOptions) -> Result<Self, ClientError> {
         let answer = client.call(client_frame::Body::Open(pb::Open {
             db_id: db_id.into(),
             page_size: options.page_size,
@@ -104,30 +102,48 @@ impl Database {
             return Err(ClientError::Protocol(format!("expected Opened, got {answer:?}")));
         };
         let opened = checked(opened, None)?;
-        let mut pages = Pages::new(
+        let pages = Pages::new(
             opened.page_size as usize,
             opened.page_count,
             options.blocks_per_fetch,
             options.cap,
         );
-        let mut remote = Remote {
+        let remote = Remote {
             db_id: db_id.into(),
-            subject: options.subject,
+            scope: String::new(),
+            data_id: opened.data_id,
             version: opened.version,
             lease_id: opened.lease_id,
             lease_epoch: opened.lease_epoch,
             last_commit_id: opened.last_commit_id,
             pending_commit: None,
-            local: match options.local {
-                Some(store) => LocalCopy::Ready(store),
-                None => LocalCopy::None,
-            },
+            local: LocalCopy::None,
             broken: None,
             login: client.logins(),
         };
-
-        remote.fill(client, &mut pages, stats)?;
         Ok(Database { pages, remote })
+    }
+
+    /// Loads the database opened with [`Database::open`]. With `Load::Preload`, loads all blocks: from the local copy
+    /// if it is current and complete, otherwise from the server. The local copy is used only if it lies under `scope`
+    /// and holds this database's name, data_id and page size; another one is cleared.
+    ///
+    /// Separate from `open` because the scope is known only once the login is answered, which may come with the
+    /// answer to the open.
+    pub fn load(
+        &mut self,
+        client: &mut Client,
+        local: Option<Box<dyn LocalStore>>,
+        scope: &Scope,
+        stats: &mut Stats,
+    ) -> Result<(), ClientError> {
+        let remote = &mut self.remote;
+        remote.scope = scope.name().to_string();
+        remote.local = match local {
+            Some(store) => LocalCopy::Ready(store),
+            None => LocalCopy::None,
+        };
+        remote.fill(client, &mut self.pages, stats)
     }
 
     /// Whether the database broke because the server could not be reached, so that [`Database::heal`] may make it
@@ -159,6 +175,11 @@ impl Database {
                 "server is at version {}, this client at {}",
                 opened.version, remote.version
             ))));
+        }
+        if opened.data_id != remote.data_id {
+            return Err(remote.break_with(Broken::Diverged(
+                "the server names another database under this name".into(),
+            )));
         }
         if applied {
             stats.recovered_commits += 1;
@@ -430,10 +451,13 @@ impl Remote {
             }
         };
         let usable = head.filter(|head| {
-            head.subject == self.subject && head.db_id == self.db_id && head.page_size as usize == pages.page_size()
+            head.scope == self.scope
+                && head.db_id == self.db_id
+                && head.data_id == self.data_id
+                && head.page_size as usize == pages.page_size()
         });
         let Some(head) = usable else {
-            // No local copy, or one for another subject, database or page size. Clear it and use the server.
+            // No local copy, or one of another scope, database, data_id or page size. Clear it and use the server.
             self.forget_copy(stats);
             return Ok(false);
         };
@@ -545,8 +569,9 @@ impl Remote {
     /// Head for writes to the local copy. It describes the state after the last commit.
     fn copy_head(&self, pages: &Pages) -> Head {
         Head {
-            subject: self.subject.clone(),
+            scope: self.scope.clone(),
             db_id: self.db_id.clone(),
+            data_id: self.data_id.clone(),
             page_size: pages.page_size() as u32,
             page_count: pages.stable_page_count(),
             version: self.version,
@@ -819,6 +844,12 @@ fn checked(opened: pb::Opened, in_use: Option<u32>) -> Result<pb::Opened, Client
             opened.page_count
         )));
     }
+    if opened.data_id.len() > MAX_DATA_ID_BYTES {
+        return Err(ClientError::Protocol(format!(
+            "data_id of {} bytes, at most {MAX_DATA_ID_BYTES} are allowed",
+            opened.data_id.len()
+        )));
+    }
     Ok(opened)
 }
 
@@ -845,7 +876,7 @@ mod tests {
 
     use super::{Broken, Database, OpenOptions};
     use crate::client::{Client, ClientConfig, ClientError};
-    use crate::local::{Head, LocalStore};
+    use crate::local::{Head, LocalStore, Scope};
     use crate::pages::MAX_PAGE_COUNT;
     use crate::transport::Transport;
     use crate::{Algorithm, Signer, Stats};
@@ -879,6 +910,9 @@ mod tests {
         page_count: u64,
         /// Size of the blocks it sends on a fetch.
         block_size: usize,
+        /// What the server sends as `cache_scope` in `HelloOk` and as `data_id` in `Opened`.
+        cache_scope: Vec<u8>,
+        data_id: Vec<u8>,
     }
 
     impl Scripted {
@@ -912,6 +946,7 @@ mod tests {
                         ping_interval_ms: 10_000,
                         lease_ttl_ms: 300_000,
                         access_token_ttl_ms: 0,
+                        cache_scope: self.cache_scope.clone(),
                     }),
                 ),
                 Some(client_frame::Body::Open(_)) => self.answer(
@@ -923,6 +958,7 @@ mod tests {
                         page_size: self.page_size,
                         page_count: self.page_count,
                         last_commit_id: Vec::new(),
+                        data_id: self.data_id.clone(),
                     }),
                 ),
                 Some(client_frame::Body::Fetch(fetch)) => self.answer(
@@ -987,6 +1023,19 @@ mod tests {
         page_count: u64,
         block_size: usize,
     ) -> (Client, Arc<Mutex<Vec<Vec<u8>>>>) {
+        scripted_naming(page_size, page_count, block_size, failures, Vec::new(), Vec::new())
+    }
+
+    /// As [`scripted_sending`], with a server that sends `cache_scope` at login and `data_id` when a database is
+    /// opened.
+    fn scripted_naming(
+        page_size: u32,
+        page_count: u64,
+        block_size: usize,
+        failures: usize,
+        cache_scope: Vec<u8>,
+        data_id: Vec<u8>,
+    ) -> (Client, Arc<Mutex<Vec<Vec<u8>>>>) {
         let commits = Arc::new(Mutex::new(Vec::new()));
         let transport = Scripted {
             answers: VecDeque::new(),
@@ -995,6 +1044,8 @@ mod tests {
             page_size,
             page_count,
             block_size,
+            cache_scope,
+            data_id,
         };
         let config = ClientConfig {
             url: "ws://scripted".into(),
@@ -1017,15 +1068,26 @@ mod tests {
             takeover: false,
             blocks_per_fetch,
             cap: None,
-            subject: "subject".into(),
-            local: None,
         }
+    }
+
+    /// Opens database "db" of "subject" and loads it from `local` and the server.
+    fn open(
+        client: &mut Client,
+        options: OpenOptions,
+        local: Option<Box<dyn LocalStore>>,
+        stats: &mut Stats,
+    ) -> Result<Database, ClientError> {
+        let mut db = Database::open(client, "db", options)?;
+        let scope = Scope::new(client.cache_scope(), "subject".into());
+        db.load(client, local, &scope, stats)?;
+        Ok(db)
     }
 
     fn commit_against(failures: usize, reconnect_timeout: Duration) -> (Result<(), Broken>, Vec<Vec<u8>>, Stats) {
         let (mut client, commits) = scripted(failures, PAGE, 0);
         let mut stats = Stats::default();
-        let mut db = Database::open(&mut client, "db", options(None), &mut stats).unwrap();
+        let mut db = open(&mut client, options(None), None, &mut stats).unwrap();
         db.write(&mut client, &[0xab; PAGE as usize], 0, &mut stats).unwrap();
         let result = db.commit(&mut client, reconnect_timeout, &mut stats);
         let sent = commits.lock().unwrap().clone();
@@ -1056,7 +1118,7 @@ mod tests {
         // 0 would divide by zero in the page store, a huge value would allocate blocks of that size.
         for page_size in [0, 100, 3000, 1 << 17, u32::MAX] {
             let (mut client, _) = scripted(0, page_size, 0);
-            let err = Database::open(&mut client, "db", options(None), &mut Stats::default())
+            let err = open(&mut client, options(None), None, &mut Stats::default())
                 .err()
                 .unwrap_or_else(|| panic!("page size {page_size} must be refused"));
             assert!(matches!(err, ClientError::Protocol(_)), "{err:?}");
@@ -1068,7 +1130,7 @@ mod tests {
         // The page count sizes the bitmap of the local copy.
         for page_count in [MAX_PAGE_COUNT + 1, u64::MAX] {
             let (mut client, _) = scripted(0, PAGE, page_count);
-            let err = Database::open(&mut client, "db", options(Some(1)), &mut Stats::default())
+            let err = open(&mut client, options(Some(1)), None, &mut Stats::default())
                 .err()
                 .unwrap_or_else(|| panic!("page count {page_count} must be refused"));
             assert!(matches!(err, ClientError::Protocol(_)), "{err:?}");
@@ -1080,7 +1142,7 @@ mod tests {
         // On demand, so that the open does not load a database of the largest page count.
         for (page_size, page_count) in [(512, 0), (65536, 0), (PAGE, MAX_PAGE_COUNT)] {
             let (mut client, _) = scripted(0, page_size, page_count);
-            Database::open(&mut client, "db", options(Some(1)), &mut Stats::default())
+            open(&mut client, options(Some(1)), None, &mut Stats::default())
                 .unwrap_or_else(|err| panic!("page size {page_size}, page count {page_count}: {err:?}"));
         }
     }
@@ -1090,7 +1152,7 @@ mod tests {
         // A shorter block would panic at the first read in the page store, a longer one would be committed back.
         for block_size in [0, 100, PAGE as usize - 1, PAGE as usize + 1] {
             let (mut client, _) = scripted_sending(0, PAGE, 2, block_size);
-            let err = Database::open(&mut client, "db", options(None), &mut Stats::default())
+            let err = open(&mut client, options(None), None, &mut Stats::default())
                 .err()
                 .unwrap_or_else(|| panic!("blocks of {block_size} bytes must be refused"));
             assert!(matches!(err, ClientError::Protocol(_)), "{err:?}");
@@ -1101,7 +1163,7 @@ mod tests {
     fn blocks_of_another_size_fail_the_read_on_demand() {
         let (mut client, _) = scripted_sending(0, PAGE, 2, 100);
         let mut stats = Stats::default();
-        let mut db = Database::open(&mut client, "db", options(Some(1)), &mut stats).unwrap();
+        let mut db = open(&mut client, options(Some(1)), None, &mut stats).unwrap();
         let mut buf = vec![0u8; PAGE as usize];
         let result = db.read(&mut client, &mut buf, 0, &mut stats);
         assert!(matches!(result, Err(Broken::Refused(_))), "{result:?}");
@@ -1111,7 +1173,7 @@ mod tests {
     fn blocks_of_the_page_size_are_read() {
         let (mut client, _) = scripted(0, PAGE, 2);
         let mut stats = Stats::default();
-        let mut db = Database::open(&mut client, "db", options(None), &mut stats).unwrap();
+        let mut db = open(&mut client, options(None), None, &mut stats).unwrap();
         let mut buf = vec![0u8; PAGE as usize];
         assert!(db.read(&mut client, &mut buf, PAGE.into(), &mut stats).unwrap());
         assert!(buf.iter().all(|&byte| byte == 0x5a));
@@ -1136,8 +1198,9 @@ mod tests {
                 .collect();
             let blocks = Arc::new(Mutex::new(blocks));
             let head = Head {
-                subject: "subject".into(),
+                scope: "subject".into(),
                 db_id: "db".into(),
+                data_id: Vec::new(),
                 page_size,
                 page_count,
                 version: 0,
@@ -1203,8 +1266,7 @@ mod tests {
         let mut stats = Stats::default();
         let mut opening = options(Some(8));
         opening.create = false;
-        opening.local = Some(Box::new(copy));
-        let mut db = Database::open(&mut client, "db", opening, &mut stats).unwrap();
+        let mut db = open(&mut client, opening, Some(Box::new(copy)), &mut stats).unwrap();
 
         assert_eq!(byte_of(&mut db, &mut client, PAGE, 11, &mut stats), 0xc0);
         assert_eq!(stats.fetches, 0, "block 11 and the blocks after it come from the copy");
@@ -1241,8 +1303,7 @@ mod tests {
         let mut stats = Stats::default();
         let mut opening = options(Some(32));
         opening.create = false;
-        opening.local = Some(Box::new(copy));
-        let mut db = Database::open(&mut client, "db", opening, &mut stats).unwrap();
+        let mut db = open(&mut client, opening, Some(Box::new(copy)), &mut stats).unwrap();
 
         assert_eq!(
             byte_of(&mut db, &mut client, page_size, 39, &mut stats),
@@ -1251,6 +1312,70 @@ mod tests {
         );
         assert_eq!(stats.fetches, 0, "the copy holds every block");
         assert_eq!(stats.local_blocks_read, 32);
+    }
+
+    /// A local copy of database "db" under `scope` with `data_id`, current at version 0, holding all its blocks.
+    fn held_under(scope: &str, data_id: &[u8], page_count: u64) -> (HeldCopy, HeldBlocks) {
+        let (mut copy, held) = HeldCopy::new(PAGE, page_count, &[]);
+        copy.head.scope = scope.into();
+        copy.head.data_id = data_id.to_vec();
+        (copy, held)
+    }
+
+    /// The scope [0x5d; 3] in base64url, as the copy names it.
+    const SCOPE: &str = "XV1d";
+
+    #[test]
+    fn a_copy_under_the_servers_scope_with_the_databases_data_id_is_used() {
+        // As after a new key took over the database: the server sends the scope and data_id the copy was written
+        // under, though the subject is another.
+        let (copy, _) = held_under(SCOPE, &[0xdd; 16], 4);
+        let (mut client, _) = scripted_naming(PAGE, 4, PAGE as usize, 0, vec![0x5d; 3], vec![0xdd; 16]);
+        let mut stats = Stats::default();
+        let mut opening = options(None);
+        opening.create = false;
+        let mut db = open(&mut client, opening, Some(Box::new(copy)), &mut stats).unwrap();
+        assert_eq!(stats.fetches, 0, "every block comes from the copy");
+        assert_eq!(byte_of(&mut db, &mut client, PAGE, 3, &mut stats), 0xc0);
+    }
+
+    #[test]
+    fn a_copy_of_another_database_is_cleared_not_used() {
+        for (scope, data_id, why) in [
+            (SCOPE, vec![0xee; 16], "another data_id: the database was created anew"),
+            ("subject", vec![0xdd; 16], "another scope"),
+            (SCOPE, Vec::new(), "no data_id: written with a server that sends none"),
+        ] {
+            let (copy, held) = held_under(scope, &data_id, 4);
+            let (mut client, _) = scripted_naming(PAGE, 4, PAGE as usize, 0, vec![0x5d; 3], vec![0xdd; 16]);
+            let mut stats = Stats::default();
+            let mut opening = options(None);
+            opening.create = false;
+            let mut db = open(&mut client, opening, Some(Box::new(copy)), &mut stats).unwrap();
+            assert_eq!(byte_of(&mut db, &mut client, PAGE, 3, &mut stats), 0x5a, "{why}");
+            assert!(stats.fetches > 0, "{why}: the blocks come from the server");
+            // Natively the copy is written on a background thread, which finishes its writes when it is dropped.
+            drop(db);
+            let blocks = held.lock().unwrap();
+            assert!(
+                !blocks.is_empty() && blocks.values().all(|block| block[0] == 0x5a),
+                "{why}: the copy was cleared and holds the server's blocks"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scope_or_data_id_longer_than_the_protocol_allows_is_refused() {
+        // Both become part of the local copy: the scope of its name, the data_id of its head.
+        for (cache_scope, data_id) in [(vec![1; 65], Vec::new()), (Vec::new(), vec![1; 65])] {
+            let (mut client, _) = scripted_naming(PAGE, 0, PAGE as usize, 0, cache_scope, data_id);
+            let err = open(&mut client, options(None), None, &mut Stats::default())
+                .err()
+                .expect("must be refused");
+            assert!(matches!(err, ClientError::Protocol(_)), "{err:?}");
+        }
+        let (mut client, _) = scripted_naming(PAGE, 0, PAGE as usize, 0, vec![1; 64], vec![1; 64]);
+        open(&mut client, options(None), None, &mut Stats::default()).expect("64 bytes each are allowed");
     }
 
     #[test]

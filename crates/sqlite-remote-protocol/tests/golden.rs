@@ -26,6 +26,8 @@ const NONCE: [u8; 32] = [0x5c; 32];
 const SIGNATURE: [u8; 64] = [0x3f; 64];
 const COMMIT_ID: [u8; 16] = [0xcc; 16];
 const TIME_MS: u64 = 1_758_550_000_000;
+const CACHE_SCOPE: [u8; 32] = [0x5d; 32];
+const DATA_ID: [u8; 16] = [0xdd; 16];
 
 enum Frame {
     Client(ClientFrame),
@@ -137,6 +139,7 @@ fn samples() -> Vec<(&'static str, Frame)> {
                     ping_interval_ms: 10_000,
                     lease_ttl_ms: 30_000,
                     access_token_ttl_ms: 0,
+                    cache_scope: CACHE_SCOPE.to_vec(),
                 }),
             ),
         ),
@@ -150,6 +153,7 @@ fn samples() -> Vec<(&'static str, Frame)> {
                     ping_interval_ms: 10_000,
                     lease_ttl_ms: 30_000,
                     access_token_ttl_ms: 3_540_000,
+                    cache_scope: CACHE_SCOPE.to_vec(),
                 }),
             ),
         ),
@@ -195,6 +199,7 @@ fn samples() -> Vec<(&'static str, Frame)> {
                     page_size: 4096,
                     page_count: 12,
                     last_commit_id: PREVIOUS_COMMIT_ID.to_vec(),
+                    data_id: DATA_ID.to_vec(),
                 }),
             ),
         ),
