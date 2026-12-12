@@ -150,7 +150,7 @@ pub struct Proof {
     pub signature: ::prost::alloc::vec::Vec<u8>,
 }
 /// Answer to a valid `Proof`, with the Proof's request_id. Completes the login and carries the server's limits.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct HelloOk {
     /// Protocol version of the server.
     #[prost(uint32, tag = "1")]
@@ -170,6 +170,12 @@ pub struct HelloOk {
     /// requests. Shortly after it has passed, the server closes the connection at the next frame.
     #[prost(uint64, tag = "5")]
     pub access_token_ttl_ms: u64,
+    /// Where the client keeps the caches of its databases, opaque, at most 64 bytes. It stays the same for every key that
+    /// can take over this key's databases: for a registered key, the same owner and label; for a key under an access
+    /// token, the same owner (`sub`); otherwise the same key. Two servers that do not share their store send different
+    /// scopes. Empty from a server that does not send it; the client then keeps its caches under its subject.
+    #[prost(bytes = "vec", tag = "6")]
+    pub cache_scope: ::prost::alloc::vec::Vec<u8>,
 }
 /// Opens a database and acquires its lease, the exclusive right to commit to it. Answered with `Opened`.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -230,6 +236,11 @@ pub struct Opened {
     /// commit_id to find out whether the commit was applied.
     #[prost(bytes = "vec", tag = "6")]
     pub last_commit_id: ::prost::alloc::vec::Vec<u8>,
+    /// Identifies the database's content, opaque, at most 64 bytes. It stays the same while the database exists, also
+    /// when it passes to another key, and is new when the database is created again, also after a deletion. A cache
+    /// whose data_id differs belongs to another database and is not used. Empty from a server that does not send it.
+    #[prost(bytes = "vec", tag = "7")]
+    pub data_id: ::prost::alloc::vec::Vec<u8>,
 }
 /// Requests blocks as of `version`. Either one range (`first_block` and `count`) or several (`ranges`). Answered with
 /// one or more `Pages` frames.

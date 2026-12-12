@@ -84,11 +84,13 @@ let probing = false;
 // Time of the last frame sent on the connection, by the SQLite worker or as a ping.
 let lastSent = 0;
 
-// Local copy: one IndexedDB database per database name, named copyPrefix + "/" + name, with a "blocks" store keyed
-// by block index and a "head" store. Both are written in one transaction, so the head always matches the blocks.
-// OP_COPY_SELECT chooses the database the other operations work on.
-let copyPrefix = null;
+// Local copy: one IndexedDB database per database, with a "blocks" store keyed by block index and a "head" store. Both
+// are written in one transaction, so the head always matches the blocks. OP_COPY_SELECT names the database the other
+// operations work on: "sqlite-remote-vfs-cache/<scope>/<name>", or with a server that sends no cache scope
+// "sqlite-remote-vfs-cache-<subject>/<name>".
 let copyName = null;
+// Whether the copies named after the subject were deleted, see dropSubjectCopies.
+let subjectCopiesDropped = false;
 let copy = null;
 let pending = [];
 let chain = Promise.resolve();
@@ -436,7 +438,10 @@ function work() {
           (await copy).close();
           copy = null;
         }
-        copyName = copyPrefix + "/" + name;
+        if (name.startsWith(SCOPED_COPY_PREFIX)) {
+          await dropSubjectCopies();
+        }
+        copyName = name;
         put(KIND_DONE, null);
       });
       break;
@@ -613,34 +618,39 @@ function got(request) {
   });
 }
 
-// Encodes the head for the SQLite worker, little-endian: page size (u32), page count (u64), version (u64), subject
-// length (u16), database id length (u16), subject, database id.
+// Encodes the head for the SQLite worker, little-endian: page size (u32), page count (u64), version (u64), the lengths
+// (u16 each) of scope, database id and data_id, then the three. A head stored by sqlite-remote-vfs up to 0.7.3 has a
+// subject in place of the scope and no data_id.
 function headBytes(head) {
-  const subject = encoder.encode(head.subject);
-  const dbId = encoder.encode(head.dbId);
-  const bytes = new Uint8Array(24 + subject.length + dbId.length);
+  const scope = encoder.encode(head.scope ?? head.subject ?? "");
+  const fields = [scope, encoder.encode(head.dbId), head.dataId ?? new Uint8Array(0)];
+  const bytes = new Uint8Array(26 + fields.reduce((sum, field) => sum + field.length, 0));
   const view = new DataView(bytes.buffer);
   view.setUint32(0, head.pageSize, true);
   view.setBigUint64(4, BigInt(head.pageCount), true);
   view.setBigUint64(12, BigInt(head.version), true);
-  view.setUint16(20, subject.length, true);
-  view.setUint16(22, dbId.length, true);
-  bytes.set(subject, 24);
-  bytes.set(dbId, 24 + subject.length);
+  let at = 26;
+  fields.forEach((field, i) => {
+    view.setUint16(20 + 2 * i, field.length, true);
+    bytes.set(field, at);
+    at += field.length;
+  });
   return bytes;
 }
 
 function headFrom(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const subjectLength = view.getUint16(20, true);
-  const dbIdLength = view.getUint16(22, true);
+  const [scopeLength, dbIdLength, dataIdLength] = [20, 22, 24].map((at) => view.getUint16(at, true));
   const decoder = new TextDecoder();
+  let at = 26;
+  const take = (length) => bytes.subarray(at, (at += length));
   return {
     pageSize: view.getUint32(0, true),
     pageCount: Number(view.getBigUint64(4, true)),
     version: Number(view.getBigUint64(12, true)),
-    subject: decoder.decode(bytes.subarray(24, 24 + subjectLength)),
-    dbId: decoder.decode(bytes.subarray(24 + subjectLength, 24 + subjectLength + dbIdLength)),
+    scope: decoder.decode(take(scopeLength)),
+    dbId: decoder.decode(take(dbIdLength)),
+    dataId: take(dataIdLength).slice(),
   };
 }
 
@@ -716,6 +726,32 @@ async function copyForget(head, blocks) {
   store.delete(IDBKeyRange.lowerBound(head.pageCount));
   transaction.objectStore("head").put(head, "head");
   await finished(transaction);
+}
+
+const SCOPED_COPY_PREFIX = "sqlite-remote-vfs-cache/";
+const SUBJECT_COPY_PREFIX = "sqlite-remote-vfs-cache-";
+
+// Copies named after the subject, by sqlite-remote-vfs up to 0.7.3 or with a server that sends no cache scope, are
+// never found again once the server sends one: deletes them, once per worker. Without indexedDB.databases() they stay.
+async function dropSubjectCopies() {
+  if (subjectCopiesDropped || typeof indexedDB.databases !== "function") {
+    return;
+  }
+  subjectCopiesDropped = true;
+  try {
+    for (const { name } of await indexedDB.databases()) {
+      if (name?.startsWith(SUBJECT_COPY_PREFIX)) {
+        await new Promise((resolve) => {
+          const request = indexedDB.deleteDatabase(name);
+          // Blocked: another instance still has it open and closes it on its versionchange event; the deletion
+          // completes then.
+          request.onsuccess = request.onerror = request.onblocked = () => resolve();
+        });
+      }
+    }
+  } catch {
+    // The copies stay; they are only space.
+  }
 }
 
 async function copyClear() {
@@ -1001,7 +1037,6 @@ self.onmessage = (event) => {
   request = new Uint8Array(message.buffer, dataStart, message.capacity);
   answer = new Uint8Array(message.buffer, dataStart + message.capacity, message.capacity);
   url = message.url ?? null;
-  copyPrefix = message.copyPrefix ?? null;
   localPrefix = message.localPrefix ?? null;
   // Without a URL, the VFS keeps its databases only in this browser and there is no connection.
   if (url !== null) {

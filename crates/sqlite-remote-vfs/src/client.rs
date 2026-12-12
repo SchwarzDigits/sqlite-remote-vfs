@@ -14,6 +14,10 @@ use crate::platform::Moment;
 use crate::transport::{Transport, dial};
 
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
+
+/// Longest cache scope the client accepts from the server, as the protocol allows. It becomes part of the name of a
+/// cache.
+const MAX_CACHE_SCOPE_BYTES: usize = 64;
 /// The client reconnects with a new access token this long before the old one expires, or after half its lifetime
 /// if that is shorter.
 const TOKEN_RENEWAL_MARGIN: Duration = Duration::from_secs(30);
@@ -126,6 +130,8 @@ pub(crate) struct Client {
     logins: u64,
     /// Request id of the login's `Proof` while its answer is unread. See `say_hello`.
     login_pending: Option<u64>,
+    /// The cache scope of the last login, empty from a server that sends none. See `cache_scope`.
+    cache_scope: Vec<u8>,
     /// Time from which the connection counts as broken, so that the next request reconnects with a new access token
     /// before the server closes the connection. `None` without a token.
     token_renewal: Option<Moment>,
@@ -151,6 +157,7 @@ impl Client {
             unreported: Vec::new(),
             logins: 0,
             login_pending: None,
+            cache_scope: Vec::new(),
             token_renewal: None,
             trace: config_trace,
         };
@@ -177,6 +184,7 @@ impl Client {
             unreported: Vec::new(),
             logins: 0,
             login_pending: None,
+            cache_scope: Vec::new(),
             token_renewal: None,
             trace,
         };
@@ -186,6 +194,13 @@ impl Client {
 
     pub fn limits(&self) -> Limits {
         self.limits
+    }
+
+    /// Where the caches of this client's databases are kept: the cache scope the server sent at the last login, or
+    /// `None` from a server that sends none. Known once the login is answered, which is at the latest with the answer
+    /// to the first request after it.
+    pub fn cache_scope(&self) -> Option<&[u8]> {
+        (!self.cache_scope.is_empty()).then_some(self.cache_scope.as_slice())
     }
 
     /// Whether the connection is usable. It is not once the access token is due for renewal: the callers then
@@ -351,6 +366,14 @@ impl Client {
         self.login_pending = None;
         match answer {
             Some(server_frame::Body::HelloOk(ok)) => {
+                if ok.cache_scope.len() > MAX_CACHE_SCOPE_BYTES {
+                    self.connected = false;
+                    return Err(ClientError::Protocol(format!(
+                        "cache scope of {} bytes, at most {MAX_CACHE_SCOPE_BYTES} are allowed",
+                        ok.cache_scope.len()
+                    )));
+                }
+                self.cache_scope = ok.cache_scope;
                 self.limits = Limits {
                     max_frame_bytes: ok.max_frame_bytes,
                     ping_interval: Duration::from_millis(ok.ping_interval_ms.into()),
@@ -697,6 +720,7 @@ mod tests {
                             ping_interval_ms: 10_000,
                             lease_ttl_ms: 300_000,
                             access_token_ttl_ms: 0,
+                            cache_scope: Vec::new(),
                         }),
                     },
                 ),
