@@ -21,7 +21,7 @@ use pq_keys::CompositeKey;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use sqlite_remote_vfs::{Config, Failure, RemoteVfs, Server, Signer, Store, Usage};
+use sqlite_remote_vfs::{Cache, Config, Failure, RemoteVfs, Server, Signer, Store, Usage};
 
 struct Setup {
     url: String,
@@ -108,6 +108,15 @@ impl Admin {
         self.call("PUT", &format!("/v1/owners/{owner}/key"), &body)
     }
 
+    /// Registers signer for owner, replacing the key the owner holds under the same label.
+    fn replace(&self, owner: &str, signer: &Arc<dyn Signer>, label: &str) -> (u16, String) {
+        let body = format!(
+            r#"{{"sig_alg":"SIG_ALG_ML_DSA_87_ECDSA_P384","public_key":"{}","label":"{label}","replace":true}}"#,
+            URL_SAFE_NO_PAD.encode(signer.public_key())
+        );
+        self.call("PUT", &format!("/v1/owners/{owner}/key"), &body)
+    }
+
     fn delete(&self, owner: &str) -> (u16, String) {
         self.call("DELETE", &format!("/v1/owners/{owner}"), "")
     }
@@ -125,6 +134,20 @@ fn register(url: &str, signer: &Arc<dyn Signer>) -> Result<RemoteVfs, sqlite_rem
         &unique("registered"),
         Config::new(Store::Server(Server::new(url, signer.clone()))),
     )
+}
+
+fn register_with_copy(
+    url: &str,
+    signer: &Arc<dyn Signer>,
+    path: &std::path::Path,
+) -> Result<RemoteVfs, sqlite_remote_vfs::Error> {
+    let mut server = Server::new(url, signer.clone());
+    server.cache = Cache::File(path.to_path_buf());
+    RemoteVfs::register(&unique("registered"), Config::new(Store::Server(server)))
+}
+
+fn rows(conn: &Connection) -> i64 {
+    conn.query_row("SELECT count(*) FROM t", [], |row| row.get(0)).unwrap()
 }
 
 fn open(vfs: &RemoteVfs) -> rusqlite::Result<Connection> {
@@ -231,4 +254,67 @@ fn a_deleted_owner_can_no_longer_store() {
         Some(ErrorCode::AuthorizationForStatementDenied),
         "{err}"
     );
+}
+
+/// The operator replaces a device's key with a new one under the same owner and label. The databases pass to the new
+/// key, and a client of the new key keeps the local copy the old key wrote: it catches it up instead of loading the
+/// database anew.
+#[test]
+fn a_new_key_of_the_same_device_catches_the_copy_up() {
+    let Some(setup) = setup() else { return };
+    let owner = unique("owner");
+    let (old, new) = (CompositeKey::fresh(), CompositeKey::fresh());
+    let path = std::env::temp_dir().join(format!("{}.copy", unique("replaced")));
+    assert_eq!(setup.admin.register(&owner, &old, "device-1", 0).0, 200);
+
+    let vfs = register_with_copy(&setup.url, &old, &path).unwrap();
+    let conn = open(&vfs).unwrap();
+    conn.execute_batch("CREATE TABLE t (v TEXT)").unwrap();
+    for i in 0..400 {
+        conn.execute("INSERT INTO t VALUES (?1)", [format!("{i:0>400}")])
+            .unwrap();
+    }
+    drop(conn);
+    drop(vfs);
+
+    let (status, body) = setup.admin.replace(&owner, &new, "device-1");
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.contains(r#""replaced":true"#) && body.contains(r#""databases":1"#),
+        "{body}"
+    );
+    let err = open(&register(&setup.url, &old).unwrap()).expect_err("the old key is refused");
+    assert_eq!(
+        err.sqlite_error_code(),
+        Some(ErrorCode::AuthorizationForStatementDenied),
+        "{err}"
+    );
+
+    // The new key on another instance, without a copy, commits three rows: the copy is behind.
+    let other = register(&setup.url, &new).unwrap();
+    let conn = open(&other).unwrap();
+    assert_eq!(rows(&conn), 400, "the new key finds the database");
+    for i in 0..3 {
+        conn.execute("INSERT INTO t VALUES (?1)", [format!("new {i}")]).unwrap();
+    }
+    drop(conn);
+    drop(other);
+
+    let again = register_with_copy(&setup.url, &new, &path).unwrap();
+    let conn = open(&again).unwrap();
+    assert_eq!(rows(&conn), 403);
+    let check: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+    assert_eq!(check, "ok");
+    let stats = again.stats();
+    assert_eq!(stats.caught_up, 1, "the copy the old key wrote is caught up");
+    assert_eq!(stats.fetches, 1, "only the changed blocks are fetched, in one request");
+    assert!(
+        stats.fetched_blocks < stats.local_blocks_read / 4,
+        "{} blocks fetched, {} read from the copy",
+        stats.fetched_blocks,
+        stats.local_blocks_read
+    );
+    drop(conn);
+    drop(again);
+    let _ = std::fs::remove_file(path);
 }
