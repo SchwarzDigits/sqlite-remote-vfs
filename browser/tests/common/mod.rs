@@ -66,3 +66,23 @@ pub async fn indexed_databases() -> Result<Vec<String>, String> {
         .filter_map(|entry| Reflect::get(&entry, &"name".into()).ok()?.as_string())
         .collect())
 }
+
+/// Creates an empty IndexedDB database of this origin named name, as an older VFS left its copies.
+#[allow(dead_code, reason = "not every test file creates IndexedDB databases")]
+pub async fn create_indexed_database(name: &str) -> Result<(), String> {
+    let create = Function::new_with_args(
+        "name",
+        "return new Promise((resolve, reject) => { const request = indexedDB.open(name); \
+         request.onsuccess = () => { request.result.close(); resolve(); }; \
+         request.onerror = () => reject(request.error); });",
+    );
+    let promise: Promise = create
+        .call1(&JsValue::NULL, &name.into())
+        .map_err(|err| format!("open({name}): {err:?}"))?
+        .dyn_into()
+        .map_err(|_| "open returned no promise".to_string())?;
+    JsFuture::from(promise)
+        .await
+        .map(|_| ())
+        .map_err(|err| format!("open({name}): {err:?}"))
+}

@@ -295,7 +295,8 @@ Closing and opening the database again resets it.
 - The VFS starts a second worker that holds the WebSocket connection.
 - `Cache::Browser` keeps the cache in IndexedDB, one database per database: `sqlite-remote-vfs-cache/<scope>/<name>`,
   or with a server that sends no scope `sqlite-remote-vfs-cache-<subject>/<name>`. Once the server sends a scope, the
-  VFS deletes the caches named after a subject.
+  VFS deletes the caches named after a subject, also those of another server on the same origin that sends none: its
+  clients then load their databases anew.
 
 [`browser/`](browser/README.md) builds SQLite with SQLite3 Multiple Ciphers for the browser and holds the browser
 tests. Its README lists them and how to run them.

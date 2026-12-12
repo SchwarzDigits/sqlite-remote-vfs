@@ -456,7 +456,7 @@ async fn deletion_by_the_server_does_not_bring_back_the_local_copy() {
 async fn delete_removes_database_and_indexeddb_copy() {
     let Some(url) = SERVER else { return };
     let subject = common::key();
-    let copy_name = format!("sqlite-remote-vfs-cache-{}/db", sqlite_remote_vfs::subject(&*subject));
+    let before = common::indexed_databases().await.expect("list IndexedDB databases");
     let vfs = register(url, &subject, Cache::Browser).await;
     let conn = open(&vfs);
     conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT)")
@@ -466,11 +466,16 @@ async fn delete_removes_database_and_indexeddb_copy() {
     // The connection worker writes the local copy asynchronously. Opening the database once more reads the copy,
     // which waits for the pending writes, so afterwards the copy exists in IndexedDB.
     drop(open(&vfs));
+    // Named under the server's cache scope, or with a server that sends none under the subject: the one copy that
+    // came with this key.
     let names = common::indexed_databases().await.expect("list IndexedDB databases");
-    assert!(
-        names.contains(&copy_name),
-        "local copy must exist before the deletion: {names:?}"
-    );
+    let copies: Vec<_> = names
+        .iter()
+        .filter(|name| name.starts_with("sqlite-remote-vfs-cache") && name.ends_with("/db"))
+        .filter(|name| !before.contains(name))
+        .collect();
+    assert_eq!(copies.len(), 1, "local copy must exist before the deletion: {names:?}");
+    let copy_name = copies[0].clone();
 
     vfs.delete_database("db").expect("delete database");
     let names = common::indexed_databases().await.expect("list IndexedDB databases");
@@ -482,6 +487,47 @@ async fn delete_removes_database_and_indexeddb_copy() {
         .query_row("SELECT count(*) FROM sqlite_master", [], |row| row.get(0))
         .unwrap();
     assert_eq!(tables, 0, "recreated database must be empty");
+}
+
+/// Once the server sends a cache scope, the VFS keeps its copies under it, and deletes the copies named after a
+/// subject: sqlite-remote-vfs up to 0.7.3 named them so, and they would never be found again. With a server that
+/// sends no scope, the copies stay under the subject.
+#[wasm_bindgen_test]
+async fn copies_named_after_a_subject_go_once_the_server_sends_a_scope() {
+    let Some(url) = SERVER else { return };
+    let left = format!(
+        "sqlite-remote-vfs-cache-{}/db",
+        sqlite_remote_vfs::subject(&*common::key())
+    );
+    common::create_indexed_database(&left)
+        .await
+        .expect("create the old copy");
+    let subject = common::key();
+    let by_subject = format!("sqlite-remote-vfs-cache-{}/db", sqlite_remote_vfs::subject(&*subject));
+    let before = common::indexed_databases().await.expect("list IndexedDB databases");
+    assert!(before.contains(&left), "{before:?}");
+
+    let vfs = register(url, &subject, Cache::Browser).await;
+    let conn = open(&vfs);
+    conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        .expect("create");
+    drop(conn);
+    // Opening once more waits for the copy's pending writes.
+    drop(open(&vfs));
+    let names = common::indexed_databases().await.expect("list IndexedDB databases");
+    let scoped = names
+        .iter()
+        .any(|name| name.starts_with("sqlite-remote-vfs-cache/") && name.ends_with("/db") && !before.contains(name));
+    if scoped {
+        assert!(!names.contains(&left), "the old copy is deleted: {names:?}");
+        assert!(!names.contains(&by_subject), "{names:?}");
+    } else {
+        assert!(
+            names.contains(&by_subject),
+            "without a scope, the copy is named after the subject: {names:?}"
+        );
+        assert!(names.contains(&left), "and the old copy stays: {names:?}");
+    }
 }
 
 /// Two databases under one key, open at the same time through two VFSes, as an application with two databases has
