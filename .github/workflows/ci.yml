@@ -18,7 +18,7 @@ env:
   # Version of github.com/SchwarzDigits/sqlite-remote-server that the tests run against, a tag or a commit. Raised
   # deliberately, after that version's own CI passed. The server is private: the start-server action fetches it with
   # the read-only token in the secret SQLITE_REMOTE_SERVER_READ_TOKEN.
-  SERVER_VERSION: 986d7049a42d52ba14746772d99c9820eba4f6dd
+  SERVER_VERSION: 87919ae2df319d6a1fc54da688e1875e637abf97
   # The server refuses Ed25519 logins and EdDSA tokens by default. Most tests log in with Ed25519 and the token tests
   # sign with EdDSA, so their servers admit them. The server for registered keys keeps the defaults: registered.rs
   # logs in with composite keys.
