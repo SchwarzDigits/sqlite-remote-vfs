@@ -74,6 +74,19 @@ impl Scope {
 /// Start of the names of the caches in a browser.
 const BROWSER_CACHE_PREFIX: &str = "sqlite-remote-vfs-cache";
 
+/// Start of the names of the caches in a browser under a namespace the caller chose. It does not begin with
+/// `sqlite-remote-vfs-cache`, so that these caches are never taken for one named after a scope or a subject: the
+/// VFS deletes those named after a subject once the server sends a scope.
+const NAMESPACE_CACHE_PREFIX: &str = "sqlite-remote-vfs-copy";
+
+/// Name of the cache of database `db_id` in a browser under `namespace`: an IndexedDB database
+/// `sqlite-remote-vfs-copy/<namespace>/<db_id>`. With an empty `db_id`, the start of the names of all caches under the
+/// namespace.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn namespace_cache_name(namespace: &str, db_id: &str) -> String {
+    format!("{NAMESPACE_CACHE_PREFIX}/{namespace}/{db_id}")
+}
+
 /// Storage backend of a local copy. Errors are not fatal: the caller disables the copy and uses the server.
 pub(crate) trait LocalStore: AcrossThreads {
     /// Returns the head, or `None` if there is no copy or it is not trusted, e.g. after an interrupted write.
@@ -718,6 +731,19 @@ mod tests {
             "sqlite-remote-vfs-cache-subject/db",
             "as before"
         );
+    }
+
+    #[test]
+    fn caches_under_a_namespace_have_names_of_their_own() {
+        assert_eq!(namespace_cache_name("home", "db"), "sqlite-remote-vfs-copy/home/db");
+        assert_eq!(namespace_cache_name("home", ""), "sqlite-remote-vfs-copy/home/");
+        assert!(!namespace_cache_name("home", "db").starts_with(BROWSER_CACHE_PREFIX));
+        for scope in [
+            Scope::new(Some(&[0xfb, 0xff]), "s".into()),
+            Scope::new(None, "s".into()),
+        ] {
+            assert!(!scope.cache_name("db").starts_with(NAMESPACE_CACHE_PREFIX));
+        }
     }
 
     #[test]

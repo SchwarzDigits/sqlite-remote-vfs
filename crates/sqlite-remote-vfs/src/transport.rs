@@ -57,7 +57,7 @@ pub(crate) fn dial(config: &ClientConfig) -> Result<Box<dyn Transport>, String> 
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use imp::{LocalBridge, Refusal, start, start_local};
+pub(crate) use imp::{LocalBridge, Refusal, delete_indexed_database, indexed_databases, start, start_local};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
@@ -883,6 +883,81 @@ mod imp {
         let prefix = format!("sqlite-remote-vfs-local/{namespace}");
         let shared = launch(&[("localPrefix", prefix.as_str().into())], timeout).await?;
         Ok(LocalBridge(shared))
+    }
+
+    /// Deletes IndexedDB database `name` of this origin from the calling worker or page, without the connection
+    /// worker. While another connection has it open, the deletion waits: the connection workers close theirs on the
+    /// `versionchange` event the deletion sends.
+    pub(crate) async fn delete_indexed_database(name: &str) -> Result<(), String> {
+        let factory = indexed_db()?;
+        let request = method(&factory, "deleteDatabase")?
+            .call1(&factory, &name.into())
+            .map_err(describe)?;
+        let done = js_sys::Promise::new(&mut |resolve, reject| {
+            // Only one of the two events comes, so the closure is called once.
+            let settle = Closure::once_into_js(move |event: JsValue| {
+                let failed = Reflect::get(&event, &"type".into())
+                    .ok()
+                    .and_then(|kind| kind.as_string())
+                    != Some("success".into());
+                if failed {
+                    // A DOMException: its name and message say what failed.
+                    let target = Reflect::get(&event, &"target".into()).unwrap_or(JsValue::UNDEFINED);
+                    let error = Reflect::get(&target, &"error".into()).unwrap_or(JsValue::UNDEFINED);
+                    let text: Vec<String> = ["name", "message"]
+                        .iter()
+                        .filter_map(|key| Reflect::get(&error, &(*key).into()).ok()?.as_string())
+                        .filter(|part| !part.is_empty())
+                        .collect();
+                    let text = if text.is_empty() {
+                        "the deletion failed".into()
+                    } else {
+                        text.join(": ")
+                    };
+                    let _ = reject.call1(&JsValue::NULL, &text.into());
+                } else {
+                    let _ = resolve.call0(&JsValue::NULL);
+                }
+            });
+            let _ = Reflect::set(&request, &"onsuccess".into(), &settle);
+            let _ = Reflect::set(&request, &"onerror".into(), &settle);
+        });
+        wasm_bindgen_futures::JsFuture::from(done)
+            .await
+            .map(|_| ())
+            .map_err(describe)
+    }
+
+    /// Names of the IndexedDB databases of this origin. Fails in a browser without `indexedDB.databases()`.
+    pub(crate) async fn indexed_databases() -> Result<Vec<String>, String> {
+        let factory = indexed_db()?;
+        let list = method(&factory, "databases")
+            .map_err(|_| "this browser cannot list its IndexedDB databases (indexedDB.databases())".to_string())?
+            .call0(&factory)
+            .map_err(describe)?
+            .dyn_into::<js_sys::Promise>()
+            .map_err(|_| "indexedDB.databases() returned no promise".to_string())?;
+        let list = wasm_bindgen_futures::JsFuture::from(list).await.map_err(describe)?;
+        Ok(Array::from(&list)
+            .iter()
+            .filter_map(|entry| Reflect::get(&entry, &"name".into()).ok()?.as_string())
+            .collect())
+    }
+
+    /// `indexedDB` of the worker or page this runs in.
+    fn indexed_db() -> Result<JsValue, String> {
+        let factory = Reflect::get(&js_sys::global(), &"indexedDB".into()).map_err(describe)?;
+        if factory.is_undefined() || factory.is_null() {
+            return Err("IndexedDB is not available".into());
+        }
+        Ok(factory)
+    }
+
+    fn method(object: &JsValue, name: &str) -> Result<js_sys::Function, String> {
+        Reflect::get(object, &name.into())
+            .map_err(describe)?
+            .dyn_into()
+            .map_err(|_| format!("{name} is not a function"))
     }
 
     /// Starts the connection worker with the shared memory and the given settings, and waits until it is ready.

@@ -557,19 +557,25 @@ fn cache_scope(client: &Client, server: &ServerBackend) -> Scope {
     Scope::new(client.cache_scope(), crate::subject(&*server.settings.signer))
 }
 
-/// Creates the cache store configured in `Server::cache` and selects the cache of database `name` under `scope` in it.
+/// Creates the cache store configured in `Server::cache` and selects the cache of database `name` under `scope` in it,
+/// or with a namespace the caller chose, under the namespace.
 fn cache_store(data: &AppData, scope: &Scope, name: &str) -> Option<Box<dyn crate::local::LocalStore>> {
     let server = data.server();
-    let mut store: Box<dyn crate::local::LocalStore> = match &server.settings.cache {
+    let (mut store, cache_name): (Box<dyn crate::local::LocalStore>, String) = match &server.settings.cache {
         Cache::None => return None,
         #[cfg(not(target_arch = "wasm32"))]
-        Cache::File(path) => Box::new(crate::local::FileStore::new(path)),
+        Cache::File(path) => (Box::new(crate::local::FileStore::new(path)), scope.cache_name(name)),
         // Held by the connection worker. It was passed in when the VFS was registered and keeps one IndexedDB database
         // per database name.
         #[cfg(target_arch = "wasm32")]
-        Cache::Browser => lock(&server.browser_cache).take()?,
+        Cache::Browser => (lock(&server.browser_cache).take()?, scope.cache_name(name)),
+        #[cfg(target_arch = "wasm32")]
+        Cache::BrowserNamespace(namespace) => (
+            lock(&server.browser_cache).take()?,
+            crate::local::namespace_cache_name(namespace, name),
+        ),
     };
-    match store.select(&scope.cache_name(name)) {
+    match store.select(&cache_name) {
         Ok(()) => Some(store),
         // Without a cache the database is read from the server.
         Err(_) => {
