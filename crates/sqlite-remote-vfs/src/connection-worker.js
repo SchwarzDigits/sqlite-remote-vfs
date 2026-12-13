@@ -87,7 +87,9 @@ let lastSent = 0;
 // Local copy: one IndexedDB database per database, with a "blocks" store keyed by block index and a "head" store. Both
 // are written in one transaction, so the head always matches the blocks. OP_COPY_SELECT names the database the other
 // operations work on: "sqlite-remote-vfs-cache/<scope>/<name>", or with a server that sends no cache scope
-// "sqlite-remote-vfs-cache-<subject>/<name>".
+// "sqlite-remote-vfs-cache-<subject>/<name>", or under a namespace the application chose
+// "sqlite-remote-vfs-copy/<namespace>/<name>". The application deletes the latter itself, also while this worker has
+// one open: it then closes it on the versionchange event, see openCopy.
 let copyName = null;
 // Whether the copies named after the subject were deleted, see dropSubjectCopies.
 let subjectCopiesDropped = false;

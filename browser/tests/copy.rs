@@ -571,3 +571,191 @@ async fn two_databases_of_one_key_keep_their_own_copies() {
         );
     }
 }
+
+/// Copy name of database `name` under namespace `namespace`.
+fn copy_under(namespace: &str, name: &str) -> String {
+    format!("sqlite-remote-vfs-copy/{namespace}/{name}")
+}
+
+/// Creates database "db" with `rows` rows through a VFS with a cache under `namespace`, and waits until its copy is
+/// written.
+async fn fill_under(url: &str, subject: &Arc<dyn Signer>, namespace: &str, rows: i64) {
+    let vfs = register(url, subject, Cache::BrowserNamespace(namespace.into())).await;
+    let conn = open(&vfs);
+    conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, body TEXT)")
+        .expect("create");
+    for id in 1..=rows {
+        conn.execute("INSERT INTO t VALUES (?1, ?2)", (id, format!("row {id}")))
+            .expect("insert");
+    }
+    drop(conn);
+    // Opening once more waits for the copy's pending writes.
+    drop(open(&vfs));
+}
+
+/// Two devices in one browser, each with its own key and namespace, and a database of the same name. The application
+/// deletes one device's copy by namespace and name, with no VFS registered: the other device's copy stays and is
+/// still used.
+#[wasm_bindgen_test]
+async fn a_copy_under_a_namespace_is_deleted_by_its_name_and_the_other_namespace_keeps_its_own() {
+    let Some(url) = SERVER else { return };
+    let (first, second) = (common::key(), common::key());
+    let (here, there) = (unique("device"), unique("device"));
+    fill_under(url, &first, &here, 10).await;
+    fill_under(url, &second, &there, 20).await;
+    let names = common::indexed_databases().await.expect("list IndexedDB databases");
+    assert!(names.contains(&copy_under(&here, "db")), "{names:?}");
+    assert!(names.contains(&copy_under(&there, "db")), "{names:?}");
+
+    let vfs = register(url, &first, Cache::BrowserNamespace(here.clone())).await;
+    assert_eq!(count(&open(&vfs)), 10);
+    assert_eq!(vfs.stats().fetches, 0, "the copy under the namespace must be used");
+    drop(vfs);
+
+    sqlite_remote_vfs::delete_browser_cache(&here, "db")
+        .await
+        .expect("delete the copy");
+    let names = common::indexed_databases().await.expect("list IndexedDB databases");
+    assert!(
+        !names.contains(&copy_under(&here, "db")),
+        "the copy must be gone: {names:?}"
+    );
+    assert!(
+        names.contains(&copy_under(&there, "db")),
+        "the other copy must stay: {names:?}"
+    );
+    sqlite_remote_vfs::delete_browser_cache(&here, "db")
+        .await
+        .expect("deleting a copy that is not there succeeds");
+
+    let vfs = register(url, &first, Cache::BrowserNamespace(here.clone())).await;
+    assert_eq!(count(&open(&vfs)), 10, "the database itself stays on the server");
+    assert!(
+        vfs.stats().fetches > 0,
+        "without its copy, the database comes from the server"
+    );
+    let vfs = register(url, &second, Cache::BrowserNamespace(there.clone())).await;
+    assert_eq!(count(&open(&vfs)), 20);
+    assert_eq!(vfs.stats().fetches, 0, "the other copy must still be used");
+}
+
+/// The copy is deleted while a database reads from it, because its blocks do not fit in memory. The database goes on
+/// with the server: the blocks it would have reloaded from the copy come from the server, it can commit, and a later
+/// instance under the namespace reads all rows.
+#[wasm_bindgen_test]
+async fn deleting_the_copy_of_an_open_database_leaves_the_database_working() {
+    let Some(url) = SERVER else { return };
+    let subject = common::key();
+    let namespace = unique("device");
+    let mut config = common::config(url, &subject, Cache::BrowserNamespace(namespace.clone()));
+    config.takeover = true;
+    config.load = Load::OnDemand { blocks_per_fetch: 8 };
+    config.memory = Memory::Blocks(16);
+    let vfs = RemoteVfs::register_async(&unique("vfs"), config)
+        .await
+        .expect("register the VFS");
+    let conn = open(&vfs);
+    conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, payload BLOB)")
+        .expect("create");
+    conn.execute_batch("BEGIN").expect("begin");
+    for id in 1..=300 {
+        conn.execute("INSERT INTO t VALUES (?1, randomblob(400))", [id])
+            .expect("insert");
+    }
+    conn.execute_batch("COMMIT").expect("commit");
+    assert_eq!(count(&conn), 300);
+    let before = vfs.stats();
+    assert!(
+        before.local_blocks_read > 0,
+        "evicted blocks are reloaded from the copy"
+    );
+
+    // The connection worker has the copy open. It closes it, so the deletion completes.
+    sqlite_remote_vfs::delete_browser_cache(&namespace, "db")
+        .await
+        .expect("delete the copy of the open database");
+    let names = common::indexed_databases().await.expect("list IndexedDB databases");
+    assert!(
+        !names.contains(&copy_under(&namespace, "db")),
+        "the copy must be gone: {names:?}"
+    );
+
+    // SQLite keeps the pages of the last scan in its own cache. Without them, the scan reads through the VFS again.
+    conn.execute_batch("PRAGMA shrink_memory")
+        .expect("drop SQLite's page cache");
+    assert_eq!(count(&conn), 300);
+    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+    assert_eq!(integrity, "ok");
+    let after = vfs.stats();
+    assert!(
+        after.fetches > before.fetches,
+        "the blocks no longer in the copy come from the server: before {before:?}, after {after:?}"
+    );
+    conn.execute("INSERT INTO t VALUES (301, randomblob(400))", [])
+        .expect("commit after the deletion");
+    drop(conn);
+    drop(vfs);
+
+    let vfs = register(url, &subject, Cache::BrowserNamespace(namespace)).await;
+    let conn = open(&vfs);
+    assert_eq!(count(&conn), 301);
+    let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
+    assert_eq!(integrity, "ok");
+}
+
+/// `delete_browser_caches` deletes the copies of all databases under a namespace, and only those.
+#[wasm_bindgen_test]
+async fn all_copies_of_a_namespace_are_deleted_at_once() {
+    let Some(url) = SERVER else { return };
+    let subject = common::key();
+    let (namespace, other) = (unique("device"), unique("device"));
+    let elsewhere = common::key();
+    for (subject, namespace, name) in [
+        (&subject, &namespace, "first"),
+        (&subject, &namespace, "second"),
+        (&elsewhere, &other, "first"),
+    ] {
+        let vfs = register(url, subject, Cache::BrowserNamespace(namespace.clone())).await;
+        let conn = open_named(&vfs, name);
+        conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+            .expect("create");
+        drop(conn);
+        // Opening once more waits for the copy's pending writes.
+        drop(open_named(&vfs, name));
+    }
+    let names = common::indexed_databases().await.expect("list IndexedDB databases");
+    for name in ["first", "second"] {
+        assert!(names.contains(&copy_under(&namespace, name)), "{names:?}");
+    }
+
+    sqlite_remote_vfs::delete_browser_caches(&namespace)
+        .await
+        .expect("delete the copies of the namespace");
+    let names = common::indexed_databases().await.expect("list IndexedDB databases");
+    let prefix = copy_under(&namespace, "");
+    assert!(!names.iter().any(|name| name.starts_with(&prefix)), "{names:?}");
+    assert!(
+        names.contains(&copy_under(&other, "first")),
+        "the other namespace keeps its copy: {names:?}"
+    );
+}
+
+#[wasm_bindgen_test]
+async fn a_namespace_must_not_be_empty_or_contain_a_slash() {
+    for namespace in ["", "a/b"] {
+        assert!(
+            sqlite_remote_vfs::delete_browser_cache(namespace, "db").await.is_err(),
+            "{namespace:?}"
+        );
+        assert!(
+            sqlite_remote_vfs::delete_browser_caches(namespace).await.is_err(),
+            "{namespace:?}"
+        );
+        let Some(url) = SERVER else { continue };
+        let config = common::config(url, &common::key(), Cache::BrowserNamespace(namespace.into()));
+        let Err(refused) = RemoteVfs::register_async(&unique("vfs"), config).await else {
+            panic!("a VFS with namespace {namespace:?} must be refused");
+        };
+        assert!(refused.to_string().contains("invalid namespace"), "{refused}");
+    }
+}

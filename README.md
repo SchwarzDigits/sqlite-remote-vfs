@@ -114,7 +114,7 @@ its fields, and pass `Config::new(Store::Server(server))`.
 | `signer` | | the login key, see [Login](#login) |
 | `token` | `None` | source of access tokens, see [Access tokens and slots](#access-tokens-and-slots) |
 | `instance_id` | random | identifier of this client instance, see [One writer](#one-writer-per-database) |
-| `cache` | `Cache::None` | `Cache::File(path)` natively, `Cache::Browser` in the browser |
+| `cache` | `Cache::None` | `Cache::File(path)` natively, `Cache::Browser` or `Cache::BrowserNamespace(namespace)` in the browser |
 | `on_takeover` | `None` | called with the database's name when another instance takes it over |
 | `reconnect_timeout` | 10 s | how long a commit tries to reconnect before the database fails as `Unreachable` |
 | `trace_fetches` | `false` | record the block ranges of every fetch; read them with `vfs.fetch_trace()` |
@@ -272,7 +272,7 @@ Closing and opening the database again resets it.
 
 | | Options | What it does |
 |---|---|---|
-| **Cache** | `Server::cache`: `Cache::None` (default), `Cache::File(path)` natively, `Cache::Browser` in the browser | serves reads without a round trip. Holds only data the server has acknowledged, and may be incomplete: missing blocks come from the server. In the browser, every database has its own IndexedDB database |
+| **Cache** | `Server::cache`: `Cache::None` (default), `Cache::File(path)` natively, `Cache::Browser` or `Cache::BrowserNamespace(namespace)` in the browser | serves reads without a round trip. Holds only data the server has acknowledged, and may be incomplete: missing blocks come from the server. In the browser, every database has its own IndexedDB database |
 | **Catch-up** | | a stale cache is brought up to date from the server: only the blocks changed since its version are discarded |
 | **Ownership** | | a cache is used only for the database it was written for. The server names each database's content with a `data_id`, and at login a scope that stays the same when the operator passes the databases to a new key of the same owner and label. A cache under the same scope with the same `data_id` is caught up, also under a new key; any other is cleared. sqlite-remote-server sends both from 0.7.9 on; with a server that sends neither, the cache stays under the subject, as before |
 | **Memory** | `Config::memory`: `Memory::Unlimited` (default) or `Memory::Blocks(n)` | `Blocks(n)` keeps at most `n` blocks in memory and evicts the least recently used. Blocks changed since the last commit are never evicted |
@@ -297,6 +297,21 @@ Closing and opening the database again resets it.
   or with a server that sends no scope `sqlite-remote-vfs-cache-<subject>/<name>`. Once the server sends a scope, the
   VFS deletes the caches named after a subject, also those of another server on the same origin that sends none: its
   clients then load their databases anew.
+- `Cache::BrowserNamespace(namespace)` keeps the cache under a namespace the application chooses:
+  `sqlite-remote-vfs-copy/<namespace>/<name>`. The namespace must not be empty or contain `/`.
+  - The application deletes such a cache without a server and without a login: `delete_browser_cache(namespace,
+    name)`, for example for a device it gives up whose key the server refuses. It works in every browser the VFS runs
+    in. `delete_browser_caches(namespace)` deletes all caches of a namespace, in browsers with
+    `indexedDB.databases()` (Firefox from 126).
+  - The VFS never deletes a cache because the server refuses a key: the new key of the same device catches the cache
+    up.
+  - Instances that bring the same cache scope share the cache: those of one key, and the new key after a
+    replacement. Instances with different scopes in one namespace, for example two accounts, clear each other's cache:
+    give each its own namespace. The namespace must stay the same when the key is replaced, or the cache is loaded
+    anew.
+  - Delete a cache when no instance uses the database under the namespace. An instance that has it open closes it, so
+    the deletion completes, and goes on with the server; its next reads and commits write a new cache.
+  - Caches that the VFS kept under other names before the application set a namespace stay: they are only space.
 
 [`browser/`](browser/README.md) builds SQLite with SQLite3 Multiple Ciphers for the browser and holds the browser
 tests. Its README lists them and how to run them.

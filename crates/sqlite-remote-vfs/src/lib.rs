@@ -91,6 +91,16 @@ pub enum Cache {
     /// sends none `sqlite-remote-vfs-cache-<subject>/<database>`.
     #[cfg(target_arch = "wasm32")]
     Browser,
+    /// Cache in IndexedDB as with [`Cache::Browser`], but under a namespace the caller chooses: one IndexedDB database
+    /// per database, named `sqlite-remote-vfs-copy/<namespace>/<database>`. The caller can delete it without a server
+    /// and without a login, with [`delete_browser_cache`]. The namespace must not be empty or contain `/`.
+    ///
+    /// The cache is used only under the cache scope it was written under, and only for the content it was written
+    /// for; any other cache under the name is cleared. Instances that bring the same scope share the cache: those of
+    /// one key, and the new key of the same owner and label after the operator replaced the key. Instances with
+    /// different scopes in one namespace, for example two accounts, clear each other's cache. Give each its own.
+    #[cfg(target_arch = "wasm32")]
+    BrowserNamespace(String),
 }
 
 /// Where the databases of a [`RemoteVfs`] are stored.
@@ -454,6 +464,9 @@ impl RemoteVfs {
         check_name(name)?;
         match &config.store {
             Store::Server(settings) => {
+                if let Cache::BrowserNamespace(namespace) = &settings.cache {
+                    check_namespace(namespace)?;
+                }
                 let settings = settings.clone();
                 let client_config = client_config(&settings, config.timeout);
                 let url = settings.url.clone();
@@ -473,11 +486,7 @@ impl RemoteVfs {
                 Ok(vfs)
             }
             Store::Local { namespace } => {
-                if namespace.is_empty() || namespace.contains('/') {
-                    return Err(Error::new(format!(
-                        "invalid namespace {namespace:?}: it must not be empty or contain '/'"
-                    )));
-                }
+                check_namespace(namespace)?;
                 let bridge = crate::transport::start_local(namespace, config.timeout)
                     .await
                     .map_err(Error::new)?;
@@ -658,6 +667,55 @@ fn slot_of(slot: sqlite_remote_protocol::v1::Slot) -> Slot {
         claimed_at_ms: slot.claimed_at_ms,
         replaced_label: (!slot.replaced_label.is_empty()).then_some(slot.replaced_label),
     }
+}
+
+/// Deletes the cache of database `database` that a VFS with [`Cache::BrowserNamespace`] keeps under `namespace` in
+/// this browser. Succeeds if there is none.
+///
+/// Needs no server, no login and no registered VFS: a client can delete the cache of a device it gives up also when
+/// the device's key is refused or the server is out of reach. Works in every browser the VFS runs in. Call it from a
+/// worker that SQLite does not block at the time, or from the page.
+///
+/// A connection worker of this VFS that has the cache open closes it, and the deletion completes. Call it when no
+/// instance uses the database under this namespace any more: one that still reads or commits it writes a new cache.
+#[cfg(target_arch = "wasm32")]
+pub async fn delete_browser_cache(namespace: &str, database: &str) -> Result<(), Error> {
+    check_namespace(namespace)?;
+    let name = crate::local::namespace_cache_name(namespace, database);
+    crate::transport::delete_indexed_database(&name)
+        .await
+        .map_err(|err| Error::new(format!("deleting the cache {name}: {err}")))
+}
+
+/// Deletes all caches that VFSes with [`Cache::BrowserNamespace`] keep under `namespace` in this browser, as
+/// [`delete_browser_cache`] does for one.
+///
+/// Lists them with `indexedDB.databases()`, so it fails in a browser without it, for example Firefox before 126.
+/// [`delete_browser_cache`] works without it.
+#[cfg(target_arch = "wasm32")]
+pub async fn delete_browser_caches(namespace: &str) -> Result<(), Error> {
+    check_namespace(namespace)?;
+    let prefix = crate::local::namespace_cache_name(namespace, "");
+    let names = crate::transport::indexed_databases()
+        .await
+        .map_err(|err| Error::new(format!("listing the caches under {namespace}: {err}")))?;
+    for name in names.iter().filter(|name| name.starts_with(&prefix)) {
+        crate::transport::delete_indexed_database(name)
+            .await
+            .map_err(|err| Error::new(format!("deleting the cache {name}: {err}")))?;
+    }
+    Ok(())
+}
+
+/// Rejects a namespace that is empty or contains `/`.
+#[cfg(target_arch = "wasm32")]
+fn check_namespace(namespace: &str) -> Result<(), Error> {
+    if namespace.is_empty() || namespace.contains('/') {
+        return Err(Error::new(format!(
+            "invalid namespace {namespace:?}: it must not be empty or contain '/'"
+        )));
+    }
+    Ok(())
 }
 
 /// Rejects a name SQLite already knows.
