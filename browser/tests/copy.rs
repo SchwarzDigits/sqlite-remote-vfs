@@ -674,13 +674,22 @@ async fn deleting_the_copy_of_an_open_database_leaves_the_database_working() {
     sqlite_remote_vfs::delete_browser_cache(&namespace, "db")
         .await
         .expect("delete the copy of the open database");
+    let names = common::indexed_databases().await.expect("list IndexedDB databases");
+    assert!(
+        !names.contains(&copy_under(&namespace, "db")),
+        "the copy must be gone: {names:?}"
+    );
 
+    // SQLite keeps the pages of the last scan in its own cache. Without them, the scan reads through the VFS again.
+    conn.execute_batch("PRAGMA shrink_memory")
+        .expect("drop SQLite's page cache");
     assert_eq!(count(&conn), 300);
     let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).unwrap();
     assert_eq!(integrity, "ok");
+    let after = vfs.stats();
     assert!(
-        vfs.stats().fetches > before.fetches,
-        "the blocks no longer in the copy come from the server"
+        after.fetches > before.fetches,
+        "the blocks no longer in the copy come from the server: before {before:?}, after {after:?}"
     );
     conn.execute("INSERT INTO t VALUES (301, randomblob(400))", [])
         .expect("commit after the deletion");
